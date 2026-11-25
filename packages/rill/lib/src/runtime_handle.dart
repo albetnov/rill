@@ -35,6 +35,7 @@ final class RuntimeHandle<T> {
     AsyncState<T>? initial,
     required this.onActivate,
     required this.onDispose,
+    this.onObserversChanged,
   }) {
     _state = ObservableAsyncState<T>(
       initial ?? AsyncState<T>(),
@@ -45,6 +46,7 @@ final class RuntimeHandle<T> {
   late final ObservableAsyncState<T> _state;
   final void Function(int generation) onActivate;
   final void Function(int generation) onDispose;
+  final void Function(bool hasObservers)? onObserversChanged;
   RuntimePhase _phase = RuntimePhase.dormant;
   int _generation = 0;
   int _disposalEpoch = 0;
@@ -55,6 +57,9 @@ final class RuntimeHandle<T> {
 
   /// Current publication generation.
   int get generation => _generation;
+
+  /// Whether the runtime currently has observers.
+  bool get isObserved => _state.subs != null;
 
   /// Tracked access to the current state; first observation activates runtime.
   AsyncState<T> call() => _state.get();
@@ -112,6 +117,7 @@ final class RuntimeHandle<T> {
     } else {
       _scheduleDisposalIfUnowned();
     }
+    onObserversChanged?.call(hasObservers);
   }
 
   void _activate() {

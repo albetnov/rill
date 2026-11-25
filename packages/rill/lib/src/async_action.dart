@@ -4,19 +4,26 @@ import 'dart:collection';
 import 'package:alien_signals/preset.dart' show setActiveSub;
 
 import 'async_state.dart';
+import 'modifier.dart';
 import 'run_outcome.dart';
 import 'runtime_handle.dart';
 
 /// A standalone asynchronous command with FIFO execution and reactive state.
 final class AsyncAction<I, O> {
-  AsyncAction._(this._handle, this._operation);
+  AsyncAction._(this._handle, this._operation, this._modifiers);
 
   final RuntimeHandle<O> _handle;
   final FutureOr<O> Function(I input) _operation;
+  final List<Modifier<I, O>> _modifiers;
   final Queue<_Invocation<I, O>> _queue = Queue<_Invocation<I, O>>();
   final Set<_Invocation<I, O>> _running = <_Invocation<I, O>>{};
   bool _draining = false;
   int _pendingCount = 0;
+  int _nextRunId = 0;
+  int _latestAdmittedId = 0;
+  List<ModifierBinding<I, O>> _bindings = <ModifierBinding<I, O>>[];
+  ConcurrencyMode _concurrencyMode = ConcurrencyMode.sequential;
+  bool _concurrencyConfigured = false;
 
   /// Reads the current action state without starting an invocation.
   AsyncState<O> call() => _handle();
@@ -27,7 +34,35 @@ final class AsyncAction<I, O> {
   /// Enqueues [input] and completes with this invocation's captured outcome.
   Future<RunOutcome<O>> run(I input) {
     final lease = _handle.retain();
-    final invocation = _Invocation<I, O>(input, lease, _handle.generation);
+    final context = RunContext<I>(
+      id: ++_nextRunId,
+      input: input,
+      reason: RunReason.invocation,
+      kind: OperationKind.action,
+      requestedAt: DateTime.now(),
+      cancellation: CancellationScope(),
+    );
+    final invocation = _Invocation<I, O>(
+      input,
+      lease,
+      _handle.generation,
+      context,
+    );
+    for (final binding in _bindings) {
+      _ignoreHook(() => binding.onRequested(context));
+    }
+    if (_concurrencyMode == ConcurrencyMode.droppable &&
+        (_running.isNotEmpty || _queue.isNotEmpty)) {
+      lease.release();
+      return Future<RunOutcome<O>>.value(RunSkipped<O>('dropped'));
+    }
+    if (_concurrencyMode == ConcurrencyMode.restartable) {
+      cancelQueued('superseded');
+      for (final active in _running) {
+        active.context.cancellation.cancel('superseded');
+      }
+    }
+    _latestAdmittedId = invocation.context.id;
     _queue.addLast(invocation);
     _pendingCount++;
     _publishPending();
@@ -40,6 +75,7 @@ final class AsyncAction<I, O> {
     final cancelled = _queue.length;
     while (_queue.isNotEmpty) {
       final invocation = _queue.removeFirst();
+      invocation.context.cancellation.cancel(reason);
       invocation.lease.release();
       _pendingCount--;
       invocation.completer.complete(RunCancelled<O>(reason));
@@ -68,26 +104,17 @@ final class AsyncAction<I, O> {
     if (_draining) return;
     _draining = true;
     try {
+      if (_concurrencyMode == ConcurrencyMode.parallel ||
+          _concurrencyMode == ConcurrencyMode.restartable) {
+        while (_queue.isNotEmpty) {
+          final invocation = _queue.removeFirst();
+          unawaited(_executeInvocation(invocation));
+        }
+        return;
+      }
       while (_queue.isNotEmpty) {
         final invocation = _queue.removeFirst();
-        _running.add(invocation);
-        final generation = invocation.generation;
-        _handle.publishIfCurrent(
-          generation,
-          AsyncState<O>(
-            activity: AsyncActivity.loading,
-            pendingCount: _pendingCount,
-          ),
-        );
-        final outcome = await _execute(invocation.input);
-
-        _pendingCount--;
-        _running.remove(invocation);
-        if (generation == _handle.generation) {
-          _publishOutcome(generation, outcome);
-        }
-        invocation.completer.complete(outcome);
-        invocation.lease.release();
+        await _executeInvocation(invocation);
       }
     } finally {
       _draining = false;
@@ -95,20 +122,126 @@ final class AsyncAction<I, O> {
     }
   }
 
-  Future<RunOutcome<O>> _execute(I input) async {
+  Future<void> _executeInvocation(_Invocation<I, O> invocation) async {
+    _running.add(invocation);
+    final generation = invocation.generation;
+    _handle.publishIfCurrent(
+      generation,
+      AsyncState<O>(
+        activity: AsyncActivity.loading,
+        pendingCount: _pendingCount,
+      ),
+    );
+    var outcome = await _runModifiers(invocation);
+    if (invocation.context.cancellation.isCancelled &&
+        outcome is! RunFailure<O>) {
+      outcome = RunCancelled<O>(invocation.context.cancellation.reason);
+    }
+    _pendingCount--;
+    _running.remove(invocation);
+    if (generation == _handle.generation &&
+        invocation.context.id == _latestAdmittedId) {
+      _publishOutcome(generation, outcome);
+    }
+    invocation.completer.complete(outcome);
+    invocation.lease.release();
+  }
+
+  Future<RunOutcome<O>> _runModifiers(_Invocation<I, O> invocation) async {
+    final releases = <void Function()>[];
+    RunOutcome<O> outcome = RunSkipped<O>();
+    try {
+      for (final binding in _bindings) {
+        final admission = await binding.admit(invocation.context);
+        switch (admission) {
+          case AdmissionAllowed(:final release):
+            if (release != null) releases.add(release);
+          case AdmissionSkipped(:final reason):
+            outcome = RunSkipped<O>(reason);
+            return outcome;
+        }
+      }
+      for (final binding in _bindings) {
+        _ignoreHook(() => binding.onStart(invocation.context));
+      }
+      final execution = ExecutionContext<I>(
+        invocation.context,
+        invocation.context.cancellation,
+      );
+      Future<O> next(ExecutionContext<I> context, int index) {
+        if (index == _bindings.length) return _executeValue(invocation.input);
+        final binding = _bindings[index];
+        return binding.aroundFuture(
+          context,
+          (nextContext) => next(nextContext, index + 1),
+        );
+      }
+
+      outcome = RunSuccess<O>(await next(execution, 0));
+      if (invocation.context.cancellation.isCancelled) {
+        outcome = RunCancelled<O>(invocation.context.cancellation.reason);
+      }
+    } catch (error, stackTrace) {
+      outcome = invocation.context.cancellation.isCancelled
+          ? RunCancelled<O>(invocation.context.cancellation.reason)
+          : RunFailure<O>(error, stackTrace);
+    } finally {
+      for (final binding in _bindings.reversed) {
+        _ignoreHook(() => binding.onSettled(outcome));
+      }
+      for (final release in releases.reversed) {
+        _ignoreHook(release);
+      }
+    }
+    return outcome;
+  }
+
+  Future<O> _executeValue(I input) async {
     late final FutureOr<O> result;
     final previous = setActiveSub(null);
     try {
       result = _operation(input);
-    } catch (error, stackTrace) {
-      return RunFailure<O>(error, stackTrace);
     } finally {
       setActiveSub(previous);
     }
+    return await result;
+  }
+
+  void _bind() {
+    if (_bindings.isNotEmpty || _modifiers.isEmpty) return;
+    final context = _ActionModifierContext<I, O>(this);
+    final created = <ModifierBinding<I, O>>[];
     try {
-      return RunSuccess<O>(await result);
-    } catch (error, stackTrace) {
-      return RunFailure<O>(error, stackTrace);
+      for (final modifier in _modifiers) {
+        created.add(modifier.bind(context));
+      }
+      _bindings = created;
+    } catch (_) {
+      for (final binding in created.reversed) {
+        _ignoreHook(binding.onDispose);
+      }
+      rethrow;
+    }
+  }
+
+  void _disposeBindings() {
+    for (final binding in _bindings.reversed) {
+      _ignoreHook(binding.onDispose);
+    }
+    _bindings = <ModifierBinding<I, O>>[];
+  }
+
+  void _notifyObservers(bool observed) {
+    for (final binding in _bindings) {
+      _ignoreHook(observed ? binding.onObserved : binding.onUnobserved);
+    }
+  }
+
+  void _ignoreHook(void Function() hook) {
+    try {
+      hook();
+    } catch (_) {
+      // Lifecycle hook failures do not replace operation results.
     }
   }
 
@@ -156,16 +289,66 @@ final class AsyncAction<I, O> {
 }
 
 final class _Invocation<I, O> {
-  _Invocation(this.input, this.lease, this.generation);
+  _Invocation(this.input, this.lease, this.generation, this.context);
 
   final I input;
   final RuntimeLease lease;
   final int generation;
+  final RunContext<I> context;
   final Completer<RunOutcome<O>> completer = Completer<RunOutcome<O>>();
 }
 
 /// Creates standalone asynchronous actions.
-AsyncAction<I, O> action<I, O>(FutureOr<O> Function(I input) operation) {
-  final handle = RuntimeHandle<O>(onActivate: (_) {}, onDispose: (_) {});
-  return AsyncAction<I, O>._(handle, operation);
+AsyncAction<I, O> action<I, O>(
+  FutureOr<O> Function(I input) operation, {
+  List<Modifier<I, O>>? modifiers,
+}) {
+  late AsyncAction<I, O> result;
+  final handle = RuntimeHandle<O>(
+    onActivate: (_) => result._bind(),
+    onDispose: (_) => result._disposeBindings(),
+    onObserversChanged: (observed) => result._notifyObservers(observed),
+  );
+  result = AsyncAction<I, O>._(
+    handle,
+    operation,
+    List.unmodifiable(modifiers ?? <Modifier<I, O>>[]),
+  );
+  return result;
+}
+
+final class _ActionModifierContext<I, O> implements ModifierContext<I, O> {
+  _ActionModifierContext(this.action);
+
+  final AsyncAction<I, O> action;
+
+  @override
+  OperationKind get kind => OperationKind.action;
+
+  @override
+  AsyncState<O> get snapshot => action.peek();
+
+  @override
+  bool get isObserved => action._handle.isObserved;
+
+  @override
+  bool get isDisposed => action._handle.phase == RuntimePhase.disposed;
+
+  @override
+  RuntimeLease retain() => action._handle.retain();
+
+  @override
+  void requestRefresh() {}
+
+  @override
+  void configureConcurrency(ConcurrencyMode mode) {
+    if (action._pendingCount != 0) {
+      throw StateError('Concurrency cannot change while runs are pending.');
+    }
+    if (action._concurrencyConfigured && action._concurrencyMode != mode) {
+      throw StateError('Conflicting concurrency modifiers.');
+    }
+    action._concurrencyMode = mode;
+    action._concurrencyConfigured = true;
+  }
 }

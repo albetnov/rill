@@ -1,0 +1,9 @@
+name: rill_consumer_test
+publish_to: none
+environment:
+  sdk: ^3.13.7
+dependencies:
+  rill:
+    path: ..
+dev_dependencies:
+  test: ^1.25.6

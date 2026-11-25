@@ -1,3 +1,5 @@
+import 'dart:async';
+
 /// A cooperative cancellation scope with parent-to-child propagation.
 final class CancellationScope {
   CancellationScope([CancellationScope? parent]) : _parent = parent {
@@ -16,6 +18,37 @@ final class CancellationScope {
 
   /// The cancellation reason, if any.
   Object? get reason => _reason ?? _parent?.reason;
+
+  /// Throws the cancellation reason when this scope has been cancelled.
+  void throwIfCancelled() {
+    if (isCancelled) {
+      Error.throwWithStackTrace(
+        reason ?? StateError('Operation cancelled'),
+        StackTrace.current,
+      );
+    }
+  }
+
+  /// Waits for [duration] unless this scope is cancelled first.
+  Future<void> delay(Duration duration) async {
+    throwIfCancelled();
+    final cancelled = Completer<void>();
+    Timer? timer;
+    final remove = onCancel((_) {
+      timer?.cancel();
+      if (!cancelled.isCompleted) cancelled.complete();
+    });
+    try {
+      timer = Timer(duration, () {
+        if (!cancelled.isCompleted) cancelled.complete();
+      });
+      await cancelled.future;
+      throwIfCancelled();
+    } finally {
+      timer?.cancel();
+      remove();
+    }
+  }
 
   /// Registers [listener] until cancellation or the returned cleanup runs.
   void Function() onCancel(void Function(Object?) listener) {

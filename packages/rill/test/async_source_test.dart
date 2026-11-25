@@ -185,4 +185,71 @@ void main() {
     expect(await value.future, 2);
     value.dispose();
   });
+
+  test('Future source uses explicit retry middleware', () async {
+    var calls = 0;
+    final value = source<int>(
+      () async {
+        if (calls++ == 0) throw StateError('temporary');
+        return 12;
+      },
+      modifiers: <Modifier<NoInput, int>>[
+        withRetry<NoInput, int>(maxAttempts: 2),
+      ],
+    );
+    expect(await value.future, 12);
+    expect(calls, 2);
+    value.dispose();
+  });
+
+  test(
+    'Stream source retries an error and stream timeout fails idle sources',
+    () async {
+      var subscriptions = 0;
+      final retried = source.stream<int>(
+        () {
+          subscriptions++;
+          return subscriptions == 1
+              ? Stream<int>.error(StateError('retry'))
+              : Stream<int>.value(6);
+        },
+        modifiers: <Modifier<NoInput, int>>[
+          withRetry<NoInput, int>(maxAttempts: 2),
+        ],
+      );
+      expect(await retried.future, 6);
+      expect(subscriptions, 2);
+      retried.dispose();
+
+      final idleController = StreamController<int>();
+      final idle = source.stream<int>(
+        () => idleController.stream,
+        modifiers: <Modifier<NoInput, int>>[
+          withStreamTimeout<NoInput, int>(Duration.zero),
+        ],
+      );
+      await expectLater(idle.future, throwsA(isA<TimeoutException>()));
+      idle.dispose();
+      await idleController.close();
+    },
+  );
+
+  test(
+    'source keepAlive retains its runtime until explicit disposal',
+    () async {
+      final value = source<int>(
+        () => 21,
+        modifiers: <Modifier<NoInput, int>>[keepAlive<NoInput, int>()],
+      );
+      final stop = effect(() => value());
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(value.peek().data, 21);
+      stop();
+      await Future<void>.delayed(Duration.zero);
+      expect(value.peek().data, 21);
+      value.dispose();
+      expect(value.peek().hasData, isFalse);
+    },
+  );
 }
