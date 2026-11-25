@@ -1,0 +1,188 @@
+import 'dart:async';
+
+import 'package:rill/rill.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('future source is lazy and one active run is shared', () async {
+    var calls = 0;
+    final gate = Completer<int>();
+    final value = source(() {
+      calls++;
+      return gate.future;
+    });
+    expect(calls, 0);
+    expect(value.peek().isIdle, isTrue);
+    final stopA = effect(() => value());
+    final stopB = effect(() => value());
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, 1);
+    gate.complete(4);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().data, 4);
+    stopA();
+    stopB();
+    value.dispose();
+  });
+
+  test('refresh retains data on error and captures the failure', () async {
+    var calls = 0;
+    final value = source<int>(() {
+      if (calls++ == 0) return 3;
+      throw StateError('refresh failed');
+    });
+    expect(await value.future, 3);
+    final result = await value.refresh();
+    expect(result, isA<RunFailure<int>>());
+    expect(value.peek().data, 3);
+    expect(value.peek().isError, isTrue);
+    value.dispose();
+  });
+
+  test('stream errors are non-terminal and values recover state', () async {
+    final controller = StreamController<int>();
+    var subscriptions = 0;
+    final value = source.stream<int>(() {
+      subscriptions++;
+      return controller.stream;
+    });
+    final stop = effect(() => value());
+    await Future<void>.delayed(Duration.zero);
+    expect(subscriptions, 1);
+    controller.addError(StateError('temporary'));
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().isError, isTrue);
+    controller.add(8);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().data, 8);
+    expect(value.peek().isError, isFalse);
+    stop();
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.hasListener, isFalse);
+    await controller.close();
+  });
+
+  test(
+    'stream one-shot future completes on empty stream without hanging',
+    () async {
+      final value = source.stream<int>(() => const Stream<int>.empty());
+      await expectLater(value.future, throwsA(isA<StateError>()));
+      value.dispose();
+    },
+  );
+
+  test('unobserved invalidation performs no IO', () async {
+    var calls = 0;
+    final value = source(() async => calls++);
+    value.invalidate();
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, 0);
+    value.dispose();
+  });
+
+  test(
+    'dependency changes replace the run and suppress stale completion',
+    () async {
+      final key = signal(1);
+      final runs = <Completer<int>>[];
+      final value = source(() {
+        key();
+        final run = Completer<int>();
+        runs.add(run);
+        return run.future;
+      });
+      final stop = effect(() => value());
+      await Future<void>.delayed(Duration.zero);
+      expect(runs, hasLength(1));
+      key.set(2);
+      await Future<void>.delayed(Duration.zero);
+      expect(runs, hasLength(2));
+      runs[1].complete(2);
+      await Future<void>.delayed(Duration.zero);
+      runs[0].completeError(StateError('stale failure'));
+      await Future<void>.delayed(Duration.zero);
+      expect(value.peek().data, 2);
+      stop();
+      value.dispose();
+    },
+  );
+
+  test(
+    'dependency branches are conditional and batched changes coalesce',
+    () async {
+      final branch = signal(true);
+      final left = signal(0);
+      final right = signal(0);
+      var runs = 0;
+      final value = source(() {
+        runs++;
+        return branch() ? left() : right();
+      });
+      final stop = effect(() => value());
+      await Future<void>.delayed(Duration.zero);
+      expect(runs, 1);
+      startBatch();
+      try {
+        branch.set(false);
+        right.set(1);
+      } finally {
+        endBatch();
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(runs, 2);
+      left.set(2);
+      await Future<void>.delayed(Duration.zero);
+      expect(runs, 2);
+      stop();
+      value.dispose();
+    },
+  );
+
+  test('invalidation resubscribes once and disposal cancels once', () async {
+    var subscriptions = 0;
+    var cancellations = 0;
+    final value = source.stream<int>(
+      () => Stream<int>.multi((controller) {
+        subscriptions++;
+        controller.onCancel = () => cancellations++;
+      }),
+    );
+    final stop = effect(() => value());
+    await Future<void>.delayed(Duration.zero);
+    expect(subscriptions, 1);
+    value.invalidate();
+    await Future<void>.delayed(Duration.zero);
+    expect(subscriptions, 2);
+    expect(cancellations, 1);
+    stop();
+    await Future<void>.delayed(Duration.zero);
+    expect(cancellations, 2);
+  });
+
+  test('stream runtime shares one subscription across observers', () async {
+    final controller = StreamController<int>();
+    var subscriptions = 0;
+    final value = source.stream<int>(() {
+      subscriptions++;
+      return controller.stream;
+    });
+    final stopA = effect(() => value());
+    final stopB = effect(() => value());
+    await Future<void>.delayed(Duration.zero);
+    expect(subscriptions, 1);
+    stopA();
+    stopB();
+    await Future<void>.delayed(Duration.zero);
+    await controller.close();
+  });
+
+  test('one-shot future releases its lease after settlement', () async {
+    var calls = 0;
+    final value = source(() => ++calls);
+    expect(await value.future, 1);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().isIdle, isTrue);
+    expect(await value.future, 2);
+    value.dispose();
+  });
+}

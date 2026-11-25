@@ -4,4 +4,5 @@ library;
 export 'package:alien_signals/alien_signals.dart';
 
 export 'src/async_state.dart';
+export 'src/async_source.dart';
 export 'src/run_outcome.dart';
