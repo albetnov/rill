@@ -306,7 +306,7 @@ void main() {
   });
 
   test(
-    'timeout placement distinguishes per-attempt and overall deadlines',
+    'uncertain timeout is never retried at either middleware placement',
     () async {
       var perAttemptCalls = 0;
       final perAttempt = action<void, int>(
@@ -321,8 +321,8 @@ void main() {
           withTimeout<void, int>(const Duration(milliseconds: 5)),
         ],
       );
-      expect((await perAttempt.run(null) as RunSuccess<int>).value, 4);
-      expect(perAttemptCalls, 2);
+      expect(await perAttempt.run(null), isA<RunFailure<int>>());
+      expect(perAttemptCalls, 1);
       perAttempt.dispose();
 
       var overallCalls = 0;

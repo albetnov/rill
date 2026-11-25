@@ -114,6 +114,21 @@ and action handles individually; this lets multiple resources safely share a
 source. Custom affects implement `Affect<T, I, O>` and return an
 `AffectTransaction<T, I, O>` using only the safe `AffectSource<T>` capabilities.
 
+`optimistic<T, I, O>(project, confirms: ...)` adds a visible projection after
+action admission. Projections replay over each authoritative source value, so
+concurrent actions rebase in admission order. Failure removes only its own
+projection. Pass `reconcile:` when the action result contains an authoritative
+value; otherwise success retains the projection until a later matching Stream
+value confirms it. Future refreshes alone do not prove that a specific mutation
+was included. A timeout is uncertain: Rill removes that invocation's projection
+and requests authoritative revalidation immediately and again if the underlying
+Future later settles. The timeout result remains final; the late value is never
+published. Sources without a
+published base cannot project and request revalidation instead. The library
+does not assume server ordering, read-your-writes consistency, or projection
+idempotency. Revalidation is best-effort if an operation never settles or
+continues externally after its Future completes.
+
 ## Modifiers
 
 Modifiers implement `Modifier<I, O>` and create per-runtime
@@ -167,6 +182,5 @@ The external public API consumer example is in `consumer_test/`.
 
 ## Roadmap
 
-Planned work includes optimistic state with rollback, parameterized families,
-and Flutter integration. See the
+Planned work includes parameterized families and Flutter integration. See the
 [root README](../../README.md) for the project overview.

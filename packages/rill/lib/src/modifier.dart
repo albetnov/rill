@@ -129,7 +129,7 @@ final class RunContext<I> {
 /// Execution metadata passed through nested Future or Stream middleware.
 final class ExecutionContext<I> {
   /// Creates an execution context for [run].
-  const ExecutionContext(this.run, this.cancellation);
+  const ExecutionContext(this.run, this.cancellation, {this.onTimeout});
 
   /// The logical run being executed.
   final RunContext<I> run;
@@ -137,9 +137,22 @@ final class ExecutionContext<I> {
   /// Cancellation scope visible to this execution branch.
   final CancellationScope cancellation;
 
+  /// Reports the underlying executor settlement when middleware times out.
+  ///
+  /// The callback observes settlement only; it cannot alter the action result.
+  final FutureOr<void> Function(Future<void> lateSettlement)? onTimeout;
+
+  /// Reports [lateSettlement] if this branch times out.
+  Future<void> reportTimeout(Future<void> lateSettlement) async {
+    await onTimeout?.call(lateSettlement);
+  }
+
   /// Creates an independently cancellable child execution branch.
-  ExecutionContext<I> fork() =>
-      ExecutionContext<I>(run, CancellationScope(cancellation));
+  ExecutionContext<I> fork() => ExecutionContext<I>(
+    run,
+    CancellationScope(cancellation),
+    onTimeout: onTimeout,
+  );
 }
 
 /// Future middleware continuation.
@@ -196,7 +209,8 @@ final class _RetryBinding<I, O> extends ModifierBinding<I, O> {
       try {
         return await next(context);
       } catch (error) {
-        if (attempt >= modifier.maxAttempts ||
+        if (error is TimeoutException ||
+            attempt >= modifier.maxAttempts ||
             !(modifier.retryIf?.call(error) ?? true)) {
           rethrow;
         }
@@ -258,10 +272,16 @@ final class _TimeoutBinding<I, O> extends ModifierBinding<I, O> {
   @override
   Future<O> aroundFuture(ExecutionContext<I> context, FutureNext<I, O> next) {
     final branch = context.fork();
-    return next(branch)
+    final execution = next(branch);
+    return execution
         .timeout(
           duration,
-          onTimeout: () {
+          onTimeout: () async {
+            final lateSettlement = execution.then<void>(
+              (_) {},
+              onError: (Object _, StackTrace _) {},
+            );
+            await context.reportTimeout(lateSettlement);
             branch.cancellation.cancel(
               TimeoutException('Operation timed out', duration),
             );

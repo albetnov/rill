@@ -5,6 +5,482 @@ import 'package:test/test.dart';
 
 void main() {
   test(
+    'optimistic projection is visible immediately and rolls back on failure',
+    () async {
+      final gate = Completer<int>();
+      final value = source<List<int>>(() => <int>[1]);
+      final group = resource(
+        source: value,
+        actions: (bind) => (
+          add: bind<int, int>(
+            (_) => gate.future,
+            affect: optimistic<List<int>, int, int>(
+              (current, input) => <int>[...current, input],
+            ),
+          ),
+        ),
+      );
+      final stop = effect(() => value());
+      await value.future;
+      final pending = group.actions.add.run(2);
+      await Future<void>.delayed(Duration.zero);
+      expect(value.peek().data, <int>[1, 2]);
+      expect(value.peek().isOptimistic, isTrue);
+      gate.completeError(StateError('rejected'));
+      expect(await pending, isA<RunFailure<int>>());
+      expect(value.peek().data, <int>[1]);
+      expect(value.peek().isOptimistic, isFalse);
+      stop();
+      group.actions.add.dispose();
+      value.dispose();
+    },
+  );
+
+  test('optimistic projection without a base stays absent', () async {
+    final value = source<int>(() => 1);
+    final group = resource(
+      source: value,
+      actions: (bind) => (
+        add: bind<int, int>(
+          (input) => input,
+          affect: optimistic<int, int, int>(
+            (current, input) => current + input,
+          ),
+        ),
+      ),
+    );
+    expect(await group.actions.add.run(2), isA<RunSuccess<int>>());
+    expect(value.peek().hasData, isFalse);
+    group.actions.add.dispose();
+    value.dispose();
+  });
+
+  test('optimistic layers are isolated by source identity', () async {
+    final left = source<int>(() => 10);
+    final right = source<int>(() => 20);
+    final leftResource = resource(
+      source: left,
+      actions: (bind) => (
+        add: bind<int, int>(
+          (input) => input,
+          affect: optimistic<int, int, int>(
+            (current, input) => current + input,
+          ),
+        ),
+      ),
+    );
+    final rightResource = resource(
+      source: right,
+      actions: (bind) => (
+        add: bind<int, int>(
+          (input) => input,
+          affect: optimistic<int, int, int>(
+            (current, input) => current + input,
+          ),
+        ),
+      ),
+    );
+    final stopLeft = effect(() => left());
+    final stopRight = effect(() => right());
+    await left.future;
+    await right.future;
+    await leftResource.actions.add.run(1);
+    expect(left.peek().data, 11);
+    expect(right.peek().data, 20);
+    stopLeft();
+    stopRight();
+    leftResource.actions.add.dispose();
+    rightResource.actions.add.dispose();
+    left.dispose();
+    right.dispose();
+  });
+
+  test('concurrent optimistic layers rebase and settle selectively', () async {
+    final first = Completer<int>();
+    final second = Completer<int>();
+    var calls = 0;
+    final value = source<List<int>>(() => <int>[]);
+    final group = resource(
+      source: value,
+      actions: (bind) => (
+        add: bind<int, int>(
+          (_) => calls++ == 0 ? first.future : second.future,
+          affect: optimistic<List<int>, int, int>(
+            (current, input) => <int>[...current, input],
+          ),
+          modifiers: <Modifier<int, int>>[
+            withConcurrency(ConcurrencyMode.parallel),
+          ],
+        ),
+      ),
+    );
+    final stop = effect(() => value());
+    final stopAction = effect(() => group.actions.add());
+    await value.future;
+    final a = group.actions.add.run(1);
+    final b = group.actions.add.run(2);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().data, <int>[1, 2]);
+    first.complete(1);
+    second.complete(2);
+    expect(await a, isA<RunSuccess<int>>());
+    expect(await b, isA<RunSuccess<int>>());
+    expect(value.peek().data, <int>[1, 2]);
+    stop();
+    stopAction();
+    group.actions.add.dispose();
+    value.dispose();
+  });
+
+  test(
+    'concurrent layers rebase when actions succeed in reverse order',
+    () async {
+      final gates = <int, Completer<int>>{
+        1: Completer<int>(),
+        2: Completer<int>(),
+      };
+      final value = source<List<int>>(() => <int>[]);
+      final group = resource(
+        source: value,
+        actions: (bind) => (
+          add: bind<int, int>(
+            (input) => gates[input]!.future,
+            affect: optimistic<List<int>, int, int>(
+              (current, input) => <int>[...current, input],
+            ),
+            modifiers: <Modifier<int, int>>[
+              withConcurrency(ConcurrencyMode.parallel),
+            ],
+          ),
+        ),
+      );
+      final stop = effect(() => value());
+      final stopAction = effect(() => group.actions.add());
+      await value.future;
+      final first = group.actions.add.run(1);
+      final second = group.actions.add.run(2);
+      await Future<void>.delayed(Duration.zero);
+      gates[2]!.complete(2);
+      expect(await second, isA<RunSuccess<int>>());
+      expect(value.peek().data, <int>[1, 2]);
+      gates[1]!.complete(1);
+      expect(await first, isA<RunSuccess<int>>());
+      expect(value.peek().data, <int>[1, 2]);
+      stop();
+      stopAction();
+      group.actions.add.dispose();
+      value.dispose();
+    },
+  );
+
+  test('dropped action does not create an optimistic projection', () async {
+    final gate = Completer<int>();
+    final value = source<List<int>>(() => <int>[]);
+    final group = resource(
+      source: value,
+      actions: (bind) => (
+        add: bind<int, int>(
+          (_) => gate.future,
+          affect: optimistic<List<int>, int, int>(
+            (current, input) => <int>[...current, input],
+          ),
+          modifiers: <Modifier<int, int>>[
+            withConcurrency(ConcurrencyMode.droppable),
+          ],
+        ),
+      ),
+    );
+    final stop = effect(() => value());
+    final stopAction = effect(() => group.actions.add());
+    await value.future;
+    final first = group.actions.add.run(1);
+    await Future<void>.delayed(Duration.zero);
+    expect(await group.actions.add.run(2), isA<RunSkipped<int>>());
+    expect(value.peek().data, <int>[1]);
+    gate.complete(1);
+    expect(await first, isA<RunSuccess<int>>());
+    stop();
+    stopAction();
+    group.actions.add.dispose();
+    value.dispose();
+  });
+
+  test('stale stream generation cannot confirm an optimistic layer', () async {
+    final oldEvents = StreamController<List<int>>();
+    final currentEvents = StreamController<List<int>>();
+    var subscriptions = 0;
+    final mutation = Completer<void>();
+    final value = source.stream<List<int>>(() {
+      subscriptions++;
+      return subscriptions == 1 ? oldEvents.stream : currentEvents.stream;
+    });
+    final group = resource(
+      source: value,
+      actions: (bind) => (
+        add: bind<int, void>(
+          (_) => mutation.future,
+          affect: optimistic<List<int>, int, void>(
+            (current, input) => <int>[...current, input],
+            confirms: (authoritative, input) => authoritative.contains(input),
+          ),
+        ),
+      ),
+    );
+    final stop = effect(() => value());
+    oldEvents.add(<int>[1]);
+    await Future<void>.delayed(Duration.zero);
+    final pending = group.actions.add.run(2);
+    await Future<void>.delayed(Duration.zero);
+    mutation.complete();
+    await pending;
+    value.invalidate();
+    await Future<void>.delayed(Duration.zero);
+    oldEvents.add(<int>[1, 2]);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().data, <int>[1, 2]);
+    expect(value.peek().isOptimistic, isTrue);
+    currentEvents.add(<int>[1, 2]);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().isOptimistic, isFalse);
+    stop();
+    group.actions.add.dispose();
+    value.dispose();
+    await oldEvents.close();
+    await currentEvents.close();
+  });
+
+  test('source teardown releases unresolved optimistic layers', () async {
+    final value = source<List<int>>(() => <int>[1]);
+    final group = resource(
+      source: value,
+      actions: (bind) => (
+        add: bind<int, int>(
+          (input) => input,
+          affect: optimistic<List<int>, int, int>(
+            (current, input) => <int>[...current, input],
+          ),
+        ),
+      ),
+    );
+    final stop = effect(() => value());
+    await value.future;
+    await group.actions.add.run(2);
+    expect(value.peek().isOptimistic, isTrue);
+    value.dispose();
+    expect(value.peek().isIdle, isTrue);
+    stop();
+    group.actions.add.dispose();
+  });
+
+  test('only a matching stream event after success confirms a layer', () async {
+    final events = StreamController<List<int>>();
+    final mutation = Completer<void>();
+    final value = source.stream<List<int>>(() => events.stream);
+    final group = resource(
+      source: value,
+      actions: (bind) => (
+        add: bind<int, void>(
+          (_) => mutation.future,
+          affect: optimistic<List<int>, int, void>(
+            (current, input) => <int>[...current, input],
+            confirms: (authoritative, input) => authoritative.contains(input),
+          ),
+        ),
+      ),
+    );
+    final stop = effect(() => value());
+    events.add(<int>[1]);
+    await Future<void>.delayed(Duration.zero);
+    final pending = group.actions.add.run(2);
+    await Future<void>.delayed(Duration.zero);
+    events.add(<int>[1, 2]);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().data, <int>[1, 2, 2]);
+    mutation.complete();
+    expect(await pending, isA<RunSuccess<void>>());
+    events.add(<int>[1, 2]);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().data, <int>[1, 2]);
+    expect(value.peek().isOptimistic, isFalse);
+    stop();
+    group.actions.add.dispose();
+    value.dispose();
+    await events.close();
+  });
+
+  test(
+    'timeout removes layer and revalidates Future source at late settlement',
+    () async {
+      var fetches = 0;
+      var executions = 0;
+      final lateResult = Completer<int>();
+      final value = source<int>(() => ++fetches);
+      final group = resource(
+        source: value,
+        actions: (bind) => (
+          add: bind<int, int>(
+            (_) {
+              executions++;
+              return lateResult.future;
+            },
+            affect: optimistic<int, int, int>(
+              (current, input) => current + input,
+            ),
+            modifiers: <Modifier<int, int>>[
+              withRetry(maxAttempts: 3),
+              withTimeout(const Duration(milliseconds: 10)),
+            ],
+          ),
+        ),
+      );
+      final stop = effect(() => value());
+      await value.future;
+      final outcome = await group.actions.add.run(2);
+      expect(outcome, isA<RunFailure<int>>());
+      expect(value.peek().data, 2);
+      expect(value.peek().isOptimistic, isFalse);
+      expect(fetches, 2); // timeout-triggered revalidation
+      expect(executions, 1); // uncertain non-idempotent work is never retried
+      lateResult.complete(99);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(outcome, isA<RunFailure<int>>());
+      expect(value.peek().data, 3);
+      expect(fetches, 3); // late settlement revalidated; 99 was never published
+      stop();
+      group.actions.add.dispose();
+      value.dispose();
+    },
+  );
+
+  test('inactive timeout invalidation forces a fresh next read', () async {
+    var fetches = 0;
+    final lateResult = Completer<int>();
+    final value = source<int>(() => ++fetches);
+    final group = resource(
+      source: value,
+      actions: (bind) => (
+        save: bind<int, int>(
+          (_) => lateResult.future,
+          affect: optimistic<int, int, int>(
+            (current, input) => current + input,
+          ),
+          modifiers: <Modifier<int, int>>[
+            withTimeout(const Duration(milliseconds: 10)),
+          ],
+        ),
+      ),
+    );
+    expect(await value.future, 1);
+    await Future<void>.delayed(Duration.zero);
+    final outcome = await group.actions.save.run(2);
+    expect(outcome, isA<RunFailure<int>>());
+    expect(fetches, 1);
+    expect(await value.future, 2);
+    expect(fetches, 2);
+    lateResult.complete(99);
+    await Future<void>.delayed(Duration.zero);
+    expect(value.peek().data, isNot(99));
+    expect(outcome, isA<RunFailure<int>>());
+    group.actions.save.dispose();
+    value.dispose();
+  });
+
+  test(
+    'late timeout settlement ignores a disposed and replaced runtime',
+    () async {
+      var fetches = 0;
+      final lateResult = Completer<int>();
+      final value = source<int>(() => ++fetches);
+      final group = resource(
+        source: value,
+        actions: (bind) => (
+          save: bind<int, int>(
+            (_) => lateResult.future,
+            affect: optimistic<int, int, int>(
+              (current, input) => current + input,
+            ),
+            modifiers: <Modifier<int, int>>[
+              withTimeout(const Duration(milliseconds: 10)),
+            ],
+          ),
+        ),
+      );
+      final stop = effect(() => value());
+      await value.future;
+      final outcome = await group.actions.save.run(2);
+      expect(outcome, isA<RunFailure<int>>());
+      stop();
+      await Future<void>.delayed(Duration.zero);
+      final countAtDisposal = fetches;
+      final replacement = effect(() => value());
+      await Future<void>.delayed(Duration.zero);
+      final countAtReplacement = fetches;
+      lateResult.complete(99);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(fetches, countAtReplacement);
+      expect(fetches, greaterThanOrEqualTo(countAtDisposal));
+      expect(value.peek().data, isNot(99));
+      expect(outcome, isA<RunFailure<int>>());
+      replacement();
+      group.actions.save.dispose();
+      value.dispose();
+    },
+  );
+
+  test(
+    'timeout revalidates Stream source immediately and after late settlement',
+    () async {
+      final controllers = <StreamController<List<int>>>[];
+      final lateResult = Completer<int>();
+      final value = source.stream<List<int>>(() {
+        final controller = StreamController<List<int>>();
+        controllers.add(controller);
+        return controller.stream;
+      });
+      final group = resource(
+        source: value,
+        actions: (bind) => (
+          add: bind<int, int>(
+            (_) => lateResult.future,
+            affect: optimistic<List<int>, int, int>(
+              (current, input) => <int>[...current, input],
+            ),
+            modifiers: <Modifier<int, int>>[
+              withTimeout(const Duration(milliseconds: 10)),
+            ],
+          ),
+        ),
+      );
+      final stop = effect(() => value());
+      await Future<void>.delayed(Duration.zero);
+      controllers.first.add(<int>[1]);
+      await Future<void>.delayed(Duration.zero);
+      final outcome = await group.actions.add.run(2);
+      expect(outcome, isA<RunFailure<int>>());
+      expect(value.peek().data, <int>[1]);
+      expect(value.peek().isOptimistic, isFalse);
+      expect(controllers.length, 2);
+      lateResult.complete(99);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(controllers.length, 3);
+      controllers.last.add(<int>[1, 3]);
+      await Future<void>.delayed(Duration.zero);
+      expect(value.peek().data, <int>[1, 3]);
+      expect(value.peek().isOptimistic, isFalse);
+      expect(outcome, isA<RunFailure<int>>());
+      stop();
+      group.actions.add.dispose();
+      value.dispose();
+      for (final controller in controllers) {
+        await controller.close();
+      }
+    },
+  );
+
+  test(
     'resource record infers mixed typed action inputs and outputs',
     () async {
       final profile = source<int>(() => 10);

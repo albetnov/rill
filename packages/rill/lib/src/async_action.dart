@@ -189,6 +189,7 @@ final class AsyncAction<I, O> {
       final execution = ExecutionContext<I>(
         invocation.context,
         invocation.context.cancellation,
+        onTimeout: affectRun?.onTimeout,
       );
       Future<O> next(ExecutionContext<I> context, int index) {
         if (index == _bindings.length) return _executeValue(invocation.input);
@@ -385,6 +386,10 @@ final class ActionBinder<T> {
             () => affect.begin(context, input),
           );
           return _AffectRun<O>(
+            onTimeout: (lateSettlement) => source.coordinate<void>(() {
+              transaction.onUncertain(TimeoutException('Operation timed out'));
+              source.revalidateAfter(lateSettlement);
+            }),
             settle: (outcome) => source.coordinate<void>(
               () => switch (outcome) {
                 RunSuccess<O>(:final value) => transaction.onSuccess(value),
@@ -446,12 +451,14 @@ final class _BoundAffectContext<T, I, O> implements AffectContext<T, I, O> {
 
 final class _AffectRun<O> {
   const _AffectRun({
+    required this.onTimeout,
     required this.settle,
     required this.disposeTransaction,
     required this.release,
     required this.recover,
   });
 
+  final FutureOr<void> Function(Future<void> lateSettlement) onTimeout;
   final FutureOr<void> Function(RunOutcome<O> outcome) settle;
   final FutureOr<void> Function() disposeTransaction;
   final void Function() release;

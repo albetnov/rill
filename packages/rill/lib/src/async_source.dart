@@ -25,7 +25,50 @@ final class AsyncSource<T> {
   Completer<T>? _nextCompleter;
   Effect? _dependencyDisposer;
   int _trackingEpoch = 0;
+  bool _invalidated = false;
   AffectSource<T>? _affectSource;
+  AsyncState<T>? _authoritativeState;
+  final List<_ProjectionLayer<T>> _projectionLayers = [];
+  int _nextProjectionId = 0;
+
+  AsyncState<T> get _base => _authoritativeState ?? _handle.peek();
+
+  bool _publish(int generation, AsyncState<T> state) {
+    if (generation != _handle.generation) return false;
+    var visible = state;
+    if (state.hasData && _projectionLayers.isNotEmpty) {
+      var value = state.data as T;
+      for (final layer in List.of(_projectionLayers)) {
+        if (_kind == _SourceKind.stream &&
+            layer.didSucceed &&
+            layer.confirmedBy(state.data as T)) {
+          _projectionLayers.remove(layer);
+        } else {
+          value = layer.apply(value);
+        }
+      }
+      visible = state.copyWith(
+        data: _projectionLayers.isEmpty ? state.data : value,
+        hasData: true,
+        isOptimistic: _projectionLayers.isNotEmpty,
+      );
+    }
+    final published = _handle.publishIfCurrent(generation, visible);
+    if (published) {
+      _authoritativeState = state;
+      if (state.hasData &&
+          state.error == null &&
+          state.activity == AsyncActivity.idle) {
+        _invalidated = false;
+      }
+    }
+    return published;
+  }
+
+  void _removeProjection(_ProjectionLayer<T> layer) {
+    if (!_projectionLayers.remove(layer)) return;
+    _publish(_handle.generation, _base);
+  }
 
   /// The current state; tracked access activates this source.
   AsyncState<T> call() => _handle();
@@ -68,6 +111,7 @@ final class AsyncSource<T> {
 
   /// Marks this source stale and refreshes it only while observed.
   void invalidate() {
+    _invalidated = true;
     if (_handle.phase != RuntimePhase.active) return;
     final generation = _handle.beginGeneration();
     if (_kind == _SourceKind.future) {
@@ -99,15 +143,24 @@ final class AsyncSource<T> {
 
   /// One-shot authoritative result. Errors and empty stream completion throw.
   Future<T> get future {
-    final current = _handle.peek();
-    if (current.hasData &&
+    final current = _base;
+    if (!_invalidated &&
+        current.hasData &&
         current.error == null &&
         current.activity == AsyncActivity.idle) {
       return Future<T>.value(current.data as T);
     }
     if (_kind == _SourceKind.stream) return _waitForNext();
     final lease = _handle.retain();
-    final value = _startFuture(_handle.generation, refreshing: false);
+    final generation = _invalidated
+        ? _handle.beginGeneration()
+        : _handle.generation;
+    final value = _startFuture(
+      generation,
+      refreshing: _invalidated,
+      force: _invalidated,
+      reason: _invalidated ? RunReason.revalidation : RunReason.activation,
+    );
     return value.whenComplete(lease.release);
   }
 
@@ -174,8 +227,8 @@ final class AsyncSource<T> {
     RunReason reason = RunReason.activation,
   }) {
     if (!force && _futureRun != null) return _futureRun!;
-    final old = _handle.peek();
-    _handle.publishIfCurrent(
+    final old = _base;
+    _publish(
       generation,
       old.copyWith(
         activity: old.hasData
@@ -206,15 +259,15 @@ final class AsyncSource<T> {
     run
         .then<void>(
           (value) {
-            final published = _handle.publishIfCurrent(
+            final published = _publish(
               generation,
               AsyncState<T>(data: value, hasData: true),
             );
             if (published) _completeNext(value);
           },
           onError: (Object error, StackTrace stack) {
-            final state = _handle.peek();
-            final published = _handle.publishIfCurrent(
+            final state = _base;
+            final published = _publish(
               generation,
               state.copyWith(
                 error: error,
@@ -238,8 +291,8 @@ final class AsyncSource<T> {
 
   void _startStream(int generation, {RunReason reason = RunReason.activation}) {
     if (_subscription != null) return;
-    final old = _handle.peek();
-    _handle.publishIfCurrent(
+    final old = _base;
+    _publish(
       generation,
       old.copyWith(
         activity: old.hasData
@@ -262,15 +315,15 @@ final class AsyncSource<T> {
             preparedKey,
           ).listen(
             (value) {
-              final published = _handle.publishIfCurrent(
+              final published = _publish(
                 generation,
                 AsyncState<T>(data: value, hasData: true),
               );
               if (published) _completeNext(value);
             },
             onError: (Object error, StackTrace stack) {
-              final state = _handle.peek();
-              final published = _handle.publishIfCurrent(
+              final state = _base;
+              final published = _publish(
                 generation,
                 state.copyWith(
                   error: error,
@@ -283,8 +336,8 @@ final class AsyncSource<T> {
               if (published) _failNext(error, stack);
             },
             onDone: () {
-              final state = _handle.peek();
-              final published = _handle.publishIfCurrent(
+              final state = _base;
+              final published = _publish(
                 generation,
                 state.copyWith(activity: AsyncActivity.idle),
               );
@@ -299,10 +352,7 @@ final class AsyncSource<T> {
             },
           );
     } catch (error, stack) {
-      _handle.publishIfCurrent(
-        generation,
-        old.copyWith(error: error, stackTrace: stack),
-      );
+      _publish(generation, old.copyWith(error: error, stackTrace: stack));
     }
   }
 
@@ -341,6 +391,11 @@ final class AsyncSource<T> {
   }
 
   void _dispose(int generation) {
+    _authoritativeState = null;
+    for (final layer in _projectionLayers) {
+      layer.active = false;
+    }
+    _projectionLayers.clear();
     _trackingEpoch++;
     _dependencyDisposer?.call();
     _dependencyDisposer = null;
@@ -538,7 +593,7 @@ final class AsyncSource<T> {
             } else {
               settle(
                 emitted
-                    ? RunSuccess<T>(_handle.peek().data as T)
+                    ? RunSuccess<T>(_base.data as T)
                     : RunSkipped<T>('empty stream'),
               );
             }
@@ -619,16 +674,54 @@ final class _SourceAffectSource<T> implements AffectSource<T> {
   }
 
   @override
-  void revalidate() {
-    if (!source._handle.isObserved && !source._handle.isActivelyRetained) {
-      return;
+  OptimisticLayer<T> project<I>(
+    I input,
+    T Function(T current, I input) update, {
+    bool Function(T authoritative, I input)? confirms,
+  }) {
+    final base = source._base;
+    if (!base.hasData) {
+      source.affectSource.revalidate();
+      return _EmptyProjection<T>();
     }
+    late final _ProjectionLayer<T> layer;
+    layer = _ProjectionLayer<T>(
+      ++source._nextProjectionId,
+      (current) => update(current, input),
+      confirms == null ? null : (value) => confirms(value, input),
+      () => source._removeProjection(layer),
+    );
+    source._projectionLayers.add(layer);
+    source._publish(source._handle.generation, base);
+    return layer;
+  }
+
+  @override
+  void revalidate() {
     source.invalidate();
   }
 
   @override
+  void revalidateAfter(Future<void> lateSettlement) {
+    revalidate();
+    final epoch = source._handle.runtimeEpoch;
+    final weakSource = WeakReference(source);
+    unawaited(
+      lateSettlement.then<void>((_) {
+        final target = weakSource.target;
+        if (target == null ||
+            target._handle.phase == RuntimePhase.disposed ||
+            target._handle.runtimeEpoch != epoch) {
+          return;
+        }
+        target.invalidate();
+      }, onError: (Object _, StackTrace _) {}),
+    );
+  }
+
+  @override
   bool reconcile<R>(R result, T Function(T current, R result) update) {
-    final current = source.peek();
+    final current = source._base;
     if (!current.hasData) {
       revalidate();
       return false;
@@ -654,7 +747,7 @@ final class _SourceAffectSource<T> implements AffectSource<T> {
     final activity = source._kind == _SourceKind.future
         ? AsyncActivity.idle
         : current.activity;
-    final published = source._handle.publishIfCurrent(
+    final published = source._publish(
       source._handle.generation,
       current.copyWith(
         data: value,
@@ -666,6 +759,41 @@ final class _SourceAffectSource<T> implements AffectSource<T> {
     if (published) source._completeNext(value);
     return true;
   }
+}
+
+final class _ProjectionLayer<T> implements OptimisticLayer<T> {
+  _ProjectionLayer(this.id, this.update, this.confirms, this.onSettle);
+
+  final int id;
+  final T Function(T current) update;
+  final bool Function(T authoritative)? confirms;
+  final void Function() onSettle;
+  bool didSucceed = false;
+  bool active = true;
+
+  bool confirmedBy(T value) => confirms?.call(value) ?? false;
+
+  T apply(T current) => update(current);
+
+  @override
+  void succeeded() {
+    didSucceed = true;
+  }
+
+  @override
+  void settle() {
+    if (!active) return;
+    active = false;
+    onSettle();
+  }
+}
+
+final class _EmptyProjection<T> implements OptimisticLayer<T> {
+  @override
+  void succeeded() {}
+
+  @override
+  void settle() {}
 }
 
 enum _SourceKind { future, stream }
