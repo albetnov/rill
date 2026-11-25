@@ -218,11 +218,17 @@ final class _RetryBinding<I, O> extends ModifierBinding<I, O> {
         }
         return;
       } catch (error) {
+        if (context.cancellation.isCancelled) return;
         if (attempt >= modifier.maxAttempts ||
             !(modifier.retryIf?.call(error) ?? true)) {
           rethrow;
         }
-        await context.cancellation.delay(modifier.delay);
+        try {
+          await context.cancellation.delay(modifier.delay);
+        } catch (_) {
+          if (context.cancellation.isCancelled) return;
+          rethrow;
+        }
       }
     }
   }
@@ -313,12 +319,13 @@ final class _DebounceBinding<I, O> extends ModifierBinding<I, O> {
   _DebounceBinding(this.duration);
   final Duration duration;
   RunContext<I>? _latest;
+  bool _pending = false;
 
   @override
   void onRequested(RunContext<I> run) {
-    final previous = _latest;
-    if (previous != null) previous.cancellation.cancel('debounced');
+    if (_pending) _latest?.cancellation.cancel('debounced');
     _latest = run;
+    _pending = true;
   }
 
   @override
@@ -330,9 +337,8 @@ final class _DebounceBinding<I, O> extends ModifierBinding<I, O> {
   }
 
   @override
-  void onSettled(RunOutcome<O> outcome) {
-    if (_latest?.cancellation.isCancelled ?? false) return;
-    _latest = null;
+  void onStart(RunContext<I> run) {
+    if (identical(_latest, run)) _pending = false;
   }
 }
 

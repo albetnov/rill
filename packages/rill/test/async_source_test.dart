@@ -235,21 +235,109 @@ void main() {
   );
 
   test(
+    'Stream retry delay is cancelled when its source is unobserved',
+    () async {
+      final controller = StreamController<int>();
+      var subscriptions = 0;
+      final retried = source.stream<int>(
+        () {
+          subscriptions++;
+          return controller.stream;
+        },
+        modifiers: <Modifier<NoInput, int>>[
+          withRetry<NoInput, int>(
+            maxAttempts: 2,
+            delay: const Duration(days: 1),
+          ),
+        ],
+      );
+      final stop = effect(() => retried());
+      await Future<void>.delayed(Duration.zero);
+      expect(subscriptions, 1);
+      controller.addError(StateError('retry after delay'));
+      await Future<void>.delayed(Duration.zero);
+      stop();
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(subscriptions, 1);
+      expect(controller.hasListener, isFalse);
+      retried.dispose();
+      await controller.close();
+    },
+  );
+
+  test(
     'source keepAlive retains its runtime until explicit disposal',
     () async {
-      final value = source<int>(
-        () => 21,
-        modifiers: <Modifier<NoInput, int>>[keepAlive<NoInput, int>()],
-      );
+      var calls = 0;
+      final value = source<int>(() {
+        calls++;
+        return 21;
+      }, modifiers: <Modifier<NoInput, int>>[keepAlive<NoInput, int>()]);
+      expect(calls, 0);
       final stop = effect(() => value());
       await Future<void>.delayed(Duration.zero);
       await Future<void>.delayed(Duration.zero);
+      expect(calls, 1);
       expect(value.peek().data, 21);
       stop();
       await Future<void>.delayed(Duration.zero);
       expect(value.peek().data, 21);
       value.dispose();
       expect(value.peek().hasData, isFalse);
+    },
+  );
+
+  test(
+    'prepared source debounce executes only the newest dependency input',
+    () async {
+      final key = signal('a');
+      final executed = <String>[];
+      final value = source.prepared<String, String>(
+        () {
+          final input = key();
+          return PreparedSource<String, String>(
+            key: input,
+            execute: () {
+              executed.add(input);
+              return input;
+            },
+          );
+        },
+        modifiers: <Modifier<NoInput, String>>[
+          withDebounce<NoInput, String>(const Duration(milliseconds: 10)),
+        ],
+      );
+      final stop = effect(() => value());
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(executed, ['a']);
+      key.set('b');
+      key.set('c');
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(executed, ['a', 'c']);
+      expect(value.peek().data, 'c');
+      stop();
+      value.dispose();
+    },
+  );
+
+  test(
+    'prepared Stream captures reactive input before creating the stream',
+    () async {
+      final key = signal('room');
+      var preparations = 0;
+      final messages = source.streamPrepared<String, String>(() {
+        preparations++;
+        final room = key();
+        return PreparedStreamSource<String, String>(
+          key: room,
+          execute: () => Stream<String>.value(room),
+        );
+      });
+      expect(await messages.future, 'room');
+      expect(preparations, 1);
+      messages.dispose();
     },
   );
 }

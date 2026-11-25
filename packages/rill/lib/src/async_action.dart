@@ -221,6 +221,8 @@ final class AsyncAction<I, O> {
         _ignoreHook(binding.onDispose);
       }
       rethrow;
+    } finally {
+      context._finishBinding();
     }
   }
 
@@ -318,9 +320,18 @@ AsyncAction<I, O> action<I, O>(
 }
 
 final class _ActionModifierContext<I, O> implements ModifierContext<I, O> {
-  _ActionModifierContext(this.action);
+  _ActionModifierContext(this.action)
+    : _runtimeEpoch = action._handle.runtimeEpoch;
 
   final AsyncAction<I, O> action;
+  final int _runtimeEpoch;
+  bool _isBinding = true;
+
+  void _finishBinding() => _isBinding = false;
+
+  void _checkCurrent() {
+    if (isDisposed) throw StateError('Modifier binding has expired.');
+  }
 
   @override
   OperationKind get kind => OperationKind.action;
@@ -332,16 +343,25 @@ final class _ActionModifierContext<I, O> implements ModifierContext<I, O> {
   bool get isObserved => action._handle.isObserved;
 
   @override
-  bool get isDisposed => action._handle.phase == RuntimePhase.disposed;
+  bool get isDisposed =>
+      action._handle.phase == RuntimePhase.disposed ||
+      action._handle.runtimeEpoch != _runtimeEpoch;
 
   @override
-  RuntimeLease retain() => action._handle.retain();
+  RuntimeLease retain() {
+    _checkCurrent();
+    return action._handle.retain();
+  }
 
   @override
-  void requestRefresh() {}
+  void requestRefresh() => _checkCurrent();
 
   @override
   void configureConcurrency(ConcurrencyMode mode) {
+    _checkCurrent();
+    if (!_isBinding) {
+      throw StateError('Concurrency must be configured during binding.');
+    }
     if (action._pendingCount != 0) {
       throw StateError('Concurrency cannot change while runs are pending.');
     }

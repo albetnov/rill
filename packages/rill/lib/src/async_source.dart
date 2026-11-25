@@ -16,6 +16,7 @@ final class AsyncSource<T> {
   final List<Modifier<NoInput, T>> _modifiers;
   List<ModifierBinding<NoInput, T>> _bindings = <ModifierBinding<NoInput, T>>[];
   int _nextRunId = 0;
+  CancellationScope? _currentFutureScope;
   Future<T>? _futureRun;
   StreamSubscription<T>? _subscription;
   Future<T>? _nextAuthoritative;
@@ -38,7 +39,12 @@ final class AsyncSource<T> {
         return RunSuccess<T>(value);
       }
       final generation = _handle.beginGeneration();
-      final run = _startFuture(generation, refreshing: true, force: true);
+      final run = _startFuture(
+        generation,
+        refreshing: true,
+        force: true,
+        reason: RunReason.refresh,
+      );
       try {
         return RunSuccess<T>(await run);
       } catch (error, stack) {
@@ -59,19 +65,20 @@ final class AsyncSource<T> {
           generation,
           refreshing: true,
           force: true,
+          reason: RunReason.revalidation,
         ).then<void>((_) {}, onError: (Object _, StackTrace _) {}),
       );
     } else {
       final old = _subscription;
       _subscription = null;
       if (old == null) {
-        _startStream(generation);
+        _startStream(generation, reason: RunReason.revalidation);
       } else {
         unawaited(
           old.cancel().then((_) {
             if (_handle.generation == generation &&
                 _handle.phase == RuntimePhase.active) {
-              _startStream(generation);
+              _startStream(generation, reason: RunReason.revalidation);
             }
           }),
         );
@@ -116,10 +123,18 @@ final class AsyncSource<T> {
               current,
               refreshing: false,
               force: !isInitial,
+              reason: isInitial
+                  ? RunReason.activation
+                  : RunReason.dependencyChanged,
             ).then<void>((_) {}, onError: (Object _, StackTrace _) {}),
           );
         } else if (_subscription == null) {
-          _startStream(current);
+          _startStream(
+            current,
+            reason: isInitial
+                ? RunReason.activation
+                : RunReason.dependencyChanged,
+          );
         } else {
           final old = _subscription!;
           _subscription = null;
@@ -127,7 +142,12 @@ final class AsyncSource<T> {
             old.cancel().then((_) {
               if (_handle.generation == current &&
                   _handle.phase == RuntimePhase.active) {
-                _startStream(current);
+                _startStream(
+                  current,
+                  reason: isInitial
+                      ? RunReason.activation
+                      : RunReason.dependencyChanged,
+                );
               }
             }),
           );
@@ -140,6 +160,7 @@ final class AsyncSource<T> {
     int generation, {
     required bool refreshing,
     bool force = false,
+    RunReason reason = RunReason.activation,
   }) {
     if (!force && _futureRun != null) return _futureRun!;
     final old = _handle.peek();
@@ -152,11 +173,24 @@ final class AsyncSource<T> {
         clearError: true,
       ),
     );
-    final initial = Future<T>.sync(_loader);
+    final prepared = _preparedLoader?.call();
+    final preparedKey = prepared?.key;
+    final execute = prepared?.execute ?? _loader;
+    final firstAttempt = prepared == null ? Future<T>.sync(execute) : null;
     // The middleware may defer awaiting this first attempt while admission
     // hooks run, so attach an error observer before that asynchronous gap.
-    unawaited(initial.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
-    final run = _executeFuture(generation, initial);
+    if (firstAttempt != null) {
+      unawaited(
+        firstAttempt.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+      );
+    }
+    final run = _executeFuture(
+      generation,
+      firstAttempt,
+      execute,
+      reason,
+      preparedKey,
+    );
     _futureRun = run;
     run
         .then<void>(
@@ -188,8 +222,10 @@ final class AsyncSource<T> {
 
   FutureOr<T> Function() get _loader => _loaderValue;
   late final FutureOr<T> Function() _loaderValue;
+  PreparedSource<Object?, T> Function()? _preparedLoader;
+  PreparedStreamSource<Object?, T> Function()? _preparedStreamLoader;
 
-  void _startStream(int generation) {
+  void _startStream(int generation, {RunReason reason = RunReason.activation}) {
     if (_subscription != null) return;
     final old = _handle.peek();
     _handle.publishIfCurrent(
@@ -202,42 +238,53 @@ final class AsyncSource<T> {
       ),
     );
     try {
-      _subscription = _executeStream(generation, _streamLoader()).listen(
-        (value) {
-          _handle.publishIfCurrent(
+      final prepared = _preparedStreamLoader?.call();
+      final preparedKey = prepared?.key;
+      final factory = prepared?.execute ?? _streamLoader;
+      final initial = prepared == null ? factory() : null;
+      _subscription =
+          _executeStream(
             generation,
-            AsyncState<T>(data: value, hasData: true),
+            initial,
+            factory,
+            reason,
+            preparedKey,
+          ).listen(
+            (value) {
+              _handle.publishIfCurrent(
+                generation,
+                AsyncState<T>(data: value, hasData: true),
+              );
+              _completeNext(value);
+            },
+            onError: (Object error, StackTrace stack) {
+              final state = _handle.peek();
+              _handle.publishIfCurrent(
+                generation,
+                state.copyWith(
+                  error: error,
+                  stackTrace: stack,
+                  activity: state.hasData
+                      ? AsyncActivity.idle
+                      : AsyncActivity.loading,
+                ),
+              );
+              _failNext(error, stack);
+            },
+            onDone: () {
+              final state = _handle.peek();
+              _handle.publishIfCurrent(
+                generation,
+                state.copyWith(activity: AsyncActivity.idle),
+              );
+              final completer = _nextCompleter;
+              if (completer != null && !completer.isCompleted) {
+                completer.completeError(
+                  StateError('Stream completed without a value'),
+                );
+              }
+            },
           );
-          _completeNext(value);
-        },
-        onError: (Object error, StackTrace stack) {
-          final state = _handle.peek();
-          _handle.publishIfCurrent(
-            generation,
-            state.copyWith(
-              error: error,
-              stackTrace: stack,
-              activity: state.hasData
-                  ? AsyncActivity.idle
-                  : AsyncActivity.loading,
-            ),
-          );
-          _failNext(error, stack);
-        },
-        onDone: () {
-          final state = _handle.peek();
-          _handle.publishIfCurrent(
-            generation,
-            state.copyWith(activity: AsyncActivity.idle),
-          );
-          final completer = _nextCompleter;
-          if (completer != null && !completer.isCompleted) {
-            completer.completeError(
-              StateError('Stream completed without a value'),
-            );
-          }
-        },
-      );
     } catch (error, stack) {
       _handle.publishIfCurrent(
         generation,
@@ -285,6 +332,8 @@ final class AsyncSource<T> {
     _dependencyDisposer?.call();
     _dependencyDisposer = null;
     _futureRun = null;
+    _currentFutureScope?.cancel('source disposed');
+    _currentFutureScope = null;
     final subscription = _subscription;
     _subscription = null;
     if (subscription != null) unawaited(subscription.cancel());
@@ -318,12 +367,23 @@ final class AsyncSource<T> {
     }
   }
 
-  Future<T> _executeFuture(int generation, Future<T> initial) async {
-    final run = _createRun(generation);
+  Future<T> _executeFuture(
+    int generation,
+    Future<T>? initial,
+    FutureOr<T> Function() execute,
+    RunReason reason,
+    Object? preparedKey,
+  ) async {
+    final run = _createRun(generation, preparedKey, reason);
+    _currentFutureScope?.cancel('superseded by a newer source generation');
+    _currentFutureScope = run.cancellation;
     final releases = <void Function()>[];
     var firstCall = true;
     late RunOutcome<T> outcome;
     try {
+      for (final binding in _bindings) {
+        _ignoreHook(() => binding.onRequested(run));
+      }
       for (final binding in _bindings) {
         final admission = await binding.admit(run);
         switch (admission) {
@@ -339,11 +399,12 @@ final class AsyncSource<T> {
       final execution = ExecutionContext<NoInput>(run, run.cancellation);
       Future<T> next(ExecutionContext<NoInput> context, int index) {
         if (index == _bindings.length) {
-          if (firstCall) {
+          if (firstCall && initial != null) {
             firstCall = false;
             return initial;
           }
-          return Future<T>.sync(_loader);
+          firstCall = false;
+          return Future<T>.sync(execute);
         }
         return _bindings[index].aroundFuture(
           context,
@@ -355,7 +416,9 @@ final class AsyncSource<T> {
       outcome = RunSuccess<T>(value);
       return value;
     } catch (error, stackTrace) {
-      outcome = RunFailure<T>(error, stackTrace);
+      outcome = run.cancellation.isCancelled
+          ? RunCancelled<T>(run.cancellation.reason)
+          : RunFailure<T>(error, stackTrace);
       rethrow;
     } finally {
       for (final binding in _bindings.reversed) {
@@ -367,105 +430,137 @@ final class AsyncSource<T> {
     }
   }
 
-  Stream<T> _executeStream(int generation, Stream<T> initial) {
-    if (_bindings.isEmpty) return initial;
-    return _streamLifecycle(generation, initial);
+  Stream<T> _executeStream(
+    int generation,
+    Stream<T>? initial,
+    Stream<T> Function() factory,
+    RunReason reason,
+    Object? preparedKey,
+  ) {
+    if (_bindings.isEmpty) return initial ?? factory();
+    return _streamLifecycle(generation, initial, factory, reason, preparedKey);
   }
 
-  Stream<T> _streamLifecycle(int generation, Stream<T> initial) =>
-      Stream<T>.multi((controller) {
-        final run = _createRun(generation);
-        final releases = <void Function()>[];
-        StreamSubscription<T>? subscription;
-        var emitted = false;
-        var settled = false;
+  Stream<T> _streamLifecycle(
+    int generation,
+    Stream<T>? initial,
+    Stream<T> Function() factory,
+    RunReason reason,
+    Object? preparedKey,
+  ) => Stream<T>.multi((controller) {
+    final run = _createRun(generation, preparedKey, reason);
+    final releases = <void Function()>[];
+    StreamSubscription<T>? subscription;
+    var emitted = false;
+    var settled = false;
 
-        void settle(RunOutcome<T> outcome) {
-          if (settled) return;
-          settled = true;
-          for (final binding in _bindings.reversed) {
-            _ignoreHook(() => binding.onSettled(outcome));
-          }
-          for (final release in releases.reversed) {
-            _ignoreHook(release);
+    void settle(RunOutcome<T> outcome) {
+      if (settled) return;
+      settled = true;
+      for (final binding in _bindings.reversed) {
+        _ignoreHook(() => binding.onSettled(outcome));
+      }
+      for (final release in releases.reversed) {
+        _ignoreHook(release);
+      }
+    }
+
+    controller.onCancel = () async {
+      run.cancellation.cancel('stream subscription cancelled');
+      await subscription?.cancel();
+      settle(RunCancelled<T>(run.cancellation.reason));
+    };
+
+    Future<void> start() async {
+      try {
+        for (final binding in _bindings) {
+          _ignoreHook(() => binding.onRequested(run));
+        }
+        for (final binding in _bindings) {
+          final admission = await binding.admit(run);
+          switch (admission) {
+            case AdmissionAllowed(:final release):
+              if (release != null) releases.add(release);
+            case AdmissionSkipped(:final reason):
+              controller.close();
+              settle(RunSkipped<T>(reason));
+              return;
           }
         }
-
-        controller.onCancel = () async {
-          run.cancellation.cancel('stream subscription cancelled');
-          await subscription?.cancel();
-          settle(RunCancelled<T>(run.cancellation.reason));
-        };
-
-        Future<void> start() async {
-          try {
-            for (final binding in _bindings) {
-              final admission = await binding.admit(run);
-              switch (admission) {
-                case AdmissionAllowed(:final release):
-                  if (release != null) releases.add(release);
-                case AdmissionSkipped(:final reason):
-                  controller.close();
-                  settle(RunSkipped<T>(reason));
-                  return;
-              }
+        if (run.cancellation.isCancelled) return;
+        for (final binding in _bindings) {
+          _ignoreHook(() => binding.onStart(run));
+        }
+        var firstCall = true;
+        Stream<T> next(ExecutionContext<NoInput> context, int index) {
+          if (index == _bindings.length) {
+            if (firstCall && initial != null) {
+              firstCall = false;
+              return initial;
             }
-            if (run.cancellation.isCancelled) return;
-            for (final binding in _bindings) {
-              _ignoreHook(() => binding.onStart(run));
+            firstCall = false;
+            return factory();
+          }
+          return _bindings[index].aroundStream(
+            context,
+            (nextContext) => next(nextContext, index + 1),
+          );
+        }
+
+        final execution = ExecutionContext<NoInput>(run, run.cancellation);
+        subscription = next(execution, 0).listen(
+          (value) {
+            emitted = true;
+            controller.add(value);
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!run.cancellation.isCancelled) {
+              controller.addError(error, stackTrace);
             }
-            var firstCall = true;
-            Stream<T> next(ExecutionContext<NoInput> context, int index) {
-              if (index == _bindings.length) {
-                if (firstCall) {
-                  firstCall = false;
-                  return initial;
-                }
-                return _streamLoader();
-              }
-              return _bindings[index].aroundStream(
-                context,
-                (nextContext) => next(nextContext, index + 1),
+          },
+          onDone: () {
+            controller.close();
+            if (run.cancellation.isCancelled) {
+              settle(RunCancelled<T>(run.cancellation.reason));
+            } else {
+              settle(
+                emitted
+                    ? RunSuccess<T>(_handle.peek().data as T)
+                    : RunSkipped<T>('empty stream'),
               );
             }
-
-            final execution = ExecutionContext<NoInput>(run, run.cancellation);
-            subscription = next(execution, 0).listen(
-              (value) {
-                emitted = true;
-                controller.add(value);
-              },
-              onError: (Object error, StackTrace stackTrace) {
-                controller.addError(error, stackTrace);
-              },
-              onDone: () {
-                controller.close();
-                settle(
-                  emitted
-                      ? RunSuccess<T>(_handle.peek().data as T)
-                      : RunSkipped<T>('empty stream'),
-                );
-              },
-            );
-          } catch (error, stackTrace) {
-            controller.addError(error, stackTrace);
-            controller.close();
-            settle(RunFailure<T>(error, stackTrace));
-          }
+          },
+        );
+      } catch (error, stackTrace) {
+        if (!run.cancellation.isCancelled) {
+          controller.addError(error, stackTrace);
         }
+        controller.close();
+        settle(
+          run.cancellation.isCancelled
+              ? RunCancelled<T>(run.cancellation.reason)
+              : RunFailure<T>(error, stackTrace),
+        );
+      }
+    }
 
-        unawaited(start());
-      });
+    unawaited(start());
+  });
 
-  RunContext<NoInput> _createRun(int generation) => RunContext<NoInput>(
+  RunContext<NoInput> _createRun(
+    int generation, [
+    Object? preparedKey,
+    RunReason reason = RunReason.activation,
+  ]) => RunContext<NoInput>(
     id: generation + ++_nextRunId,
     input: const NoInput(),
-    reason: RunReason.activation,
+    reason: reason,
     kind: _kind == _SourceKind.future
         ? OperationKind.futureSource
         : OperationKind.streamSource,
     requestedAt: DateTime.now(),
     cancellation: CancellationScope(),
+    preparedKey: preparedKey,
   );
 
   void _ignoreHook(void Function() hook) {
@@ -478,8 +573,14 @@ final class AsyncSource<T> {
 enum _SourceKind { future, stream }
 
 final class _SourceModifierContext<T> implements ModifierContext<NoInput, T> {
-  _SourceModifierContext(this.source);
+  _SourceModifierContext(this.source)
+    : _runtimeEpoch = source._handle.runtimeEpoch;
   final AsyncSource<T> source;
+  final int _runtimeEpoch;
+
+  void _checkCurrent() {
+    if (isDisposed) throw StateError('Modifier binding has expired.');
+  }
 
   @override
   OperationKind get kind => source._kind == _SourceKind.future
@@ -493,13 +594,21 @@ final class _SourceModifierContext<T> implements ModifierContext<NoInput, T> {
   bool get isObserved => source._handle.isObserved;
 
   @override
-  bool get isDisposed => source._handle.phase == RuntimePhase.disposed;
+  bool get isDisposed =>
+      source._handle.phase == RuntimePhase.disposed ||
+      source._handle.runtimeEpoch != _runtimeEpoch;
 
   @override
-  RuntimeLease retain() => source._handle.retain();
+  RuntimeLease retain() {
+    _checkCurrent();
+    return source._handle.retain();
+  }
 
   @override
-  void requestRefresh() => source.invalidate();
+  void requestRefresh() {
+    _checkCurrent();
+    source.invalidate();
+  }
 
   @override
   void configureConcurrency(ConcurrencyMode mode) {
@@ -529,6 +638,19 @@ final class SourceFactory {
     return source;
   }
 
+  /// Creates a source that captures a key before modifiers may defer execution.
+  AsyncSource<T> prepared<K, T>(
+    PreparedSource<K, T> Function() prepare, {
+    List<Modifier<NoInput, T>>? modifiers,
+  }) {
+    final value = call<T>(
+      () => throw StateError('Prepared source execution bypassed preparation.'),
+      modifiers: modifiers,
+    );
+    value._preparedLoader = prepare;
+    return value;
+  }
+
   AsyncSource<T> stream<T>(
     Stream<T> Function() loader, {
     List<Modifier<NoInput, T>>? modifiers,
@@ -546,6 +668,43 @@ final class SourceFactory {
     ).._streamLoaderValue = loader;
     return source;
   }
+
+  /// Creates a Stream source that captures a key before stream middleware.
+  AsyncSource<T> streamPrepared<K, T>(
+    PreparedStreamSource<K, T> Function() prepare, {
+    List<Modifier<NoInput, T>>? modifiers,
+  }) {
+    final value = stream<T>(
+      () => throw StateError('Prepared stream execution bypassed preparation.'),
+      modifiers: modifiers,
+    );
+    value._preparedStreamLoader = prepare;
+    return value;
+  }
+}
+
+/// Immutable preparation output for a Future-backed source.
+final class PreparedSource<K, T> {
+  /// Creates a prepared source with a stable [key] and deferred [execute].
+  const PreparedSource({required this.key, required this.execute});
+
+  /// Equality-based identity captured synchronously during preparation.
+  final K key;
+
+  /// Executes the Future or value after middleware admits the run.
+  final FutureOr<T> Function() execute;
+}
+
+/// Immutable preparation output for a Stream-backed source.
+final class PreparedStreamSource<K, T> {
+  /// Creates a prepared stream with a stable [key] and deferred [execute].
+  const PreparedStreamSource({required this.key, required this.execute});
+
+  /// Equality-based identity captured synchronously during preparation.
+  final K key;
+
+  /// Creates the stream after middleware admits the session.
+  final Stream<T> Function() execute;
 }
 
 /// Factory for lazy Future and Stream sources.

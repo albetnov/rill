@@ -49,6 +49,7 @@ final class RuntimeHandle<T> {
   final void Function(bool hasObservers)? onObserversChanged;
   RuntimePhase _phase = RuntimePhase.dormant;
   int _generation = 0;
+  int _runtimeEpoch = 0;
   int _disposalEpoch = 0;
   int _leaseCount = 0;
 
@@ -57,6 +58,9 @@ final class RuntimeHandle<T> {
 
   /// Current publication generation.
   int get generation => _generation;
+
+  /// Identity of the active runtime, unchanged by logical run generations.
+  int get runtimeEpoch => _runtimeEpoch;
 
   /// Whether the runtime currently has observers.
   bool get isObserved => _state.subs != null;
@@ -88,6 +92,7 @@ final class RuntimeHandle<T> {
   /// Explicitly disposes the active runtime and invalidates its generation.
   void dispose() {
     _disposalEpoch++;
+    _runtimeEpoch++;
     final oldGeneration = _generation;
     _generation++;
     _phase = RuntimePhase.disposed;
@@ -125,6 +130,7 @@ final class RuntimeHandle<T> {
       return;
     }
     _phase = RuntimePhase.activating;
+    _runtimeEpoch++;
     final generation = ++_generation;
     onActivate(generation);
     if (_phase == RuntimePhase.activating) _phase = RuntimePhase.active;
@@ -145,6 +151,7 @@ final class RuntimeHandle<T> {
         return;
       }
       final oldGeneration = _generation;
+      _runtimeEpoch++;
       _generation++;
       _phase = RuntimePhase.dormant;
       onDispose(oldGeneration);
