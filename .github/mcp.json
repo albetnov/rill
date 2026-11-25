@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "dyad": {
+      "args": [
+        "mcp",
+        "--api-version=2"
+      ],
+      "command": "/home/albetnv/.local/bin/dyad",
+      "type": "local"
+    }
+  }
+}

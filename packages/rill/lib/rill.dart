@@ -1,0 +1,7 @@
+/// Signal-backed asynchronous state management for Dart.
+library;
+
+export 'package:alien_signals/alien_signals.dart';
+
+export 'src/async_state.dart';
+export 'src/run_outcome.dart';

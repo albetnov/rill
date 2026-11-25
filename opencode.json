@@ -1,0 +1,14 @@
+{
+  "mcp": {
+    "servers": {
+      "dyad": {
+        "type": "local",
+        "command": [
+          "/home/albetnv/.local/bin/dyad",
+          "mcp",
+          "--api-version=2"
+        ]
+      }
+    }
+  }
+}
