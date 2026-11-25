@@ -1,17 +1,136 @@
 # Rill
 
-Signal-backed asynchronous state foundations for Dart. The current package
-re-exports Alien Signals and provides immutable `AsyncState` and `RunOutcome`
-types. Source/action factories are planned for later phases.
+Rill is a signal-backed asynchronous state library for Dart. It re-exports
+[Alien Signals](https://pub.dev/packages/alien_signals) so asynchronous state,
+signals, computed values, and effects can share one reactive graph.
 
-## Example
+This package contains the pure Dart core: lazy Future and Stream sources,
+explicit async actions, immutable state snapshots, and a typed modifier system.
+It is currently unpublished (`publish_to: none`) and requires Dart `^3.13.7`.
+For the repository overview, see the [root README](../../README.md).
 
-Run the complete public API example from this package directory:
+## Add Rill locally
+
+From the repository root:
+
+```sh
+cd packages/rill
+dart pub get
+```
+
+A local consumer can use this package with a path dependency:
+
+```yaml
+dependencies:
+  rill:
+    path: ../packages/rill
+```
+
+## Quick start
+
+```dart
+import 'package:rill/rill.dart';
+
+Future<void> main() async {
+  final answer = source<int>(
+    () async => 42,
+    modifiers: <Modifier<NoInput, int>>[
+      withRetry<NoInput, int>(maxAttempts: 3),
+    ],
+  );
+  print(await answer.future);
+  answer.dispose();
+
+  final save = action<String, String>(
+    (text) async => 'Saved: $text',
+  );
+  final outcome = await save.run('draft');
+  switch (outcome) {
+    case RunSuccess<String>(:final value):
+      print(value);
+    case RunFailure<String>(:final error):
+      print('Failed: $error');
+    default:
+      print('The run was cancelled or skipped.');
+  }
+  save.dispose();
+}
+```
+
+## Sources and actions
+
+- `source<T>(loader)` creates a lazy Future source.
+- `source.stream<T>(loader)` creates a lazy Stream source with one shared
+  subscription per active runtime.
+- `source.prepared<K, T>(prepare)` and
+  `source.streamPrepared<K, T>(prepare)` capture reactive inputs and a stable
+  key before execution is admitted.
+- `action<I, O>(operation)` creates an explicitly invoked action. Actions use
+  FIFO scheduling by default; modifiers can select other concurrency modes.
+
+`AsyncSource.call()` reads state reactively. Use `peek()` to read a snapshot
+without tracking or activation, `future` for a one-shot result, `refresh()` for
+an explicit run with a captured `RunOutcome`, and `invalidate()` to mark an
+observed source stale. `AsyncAction.run(input)` also returns a captured
+`RunOutcome`; failures are represented as `RunFailure`.
+
+`AsyncState<T>` exposes data, `hasData`, error, activity, optimistic status, and
+pending count. `hasData` distinguishes no value from a successful nullable
+`null`. `RunOutcome<T>` has success, failure, cancellation, and skipped cases.
+
+## Modifiers
+
+Modifiers implement `Modifier<I, O>` and create per-runtime
+`ModifierBinding<I, O>` instances. Bindings can provide lifecycle hooks,
+admission, and Future or Stream middleware. The first modifier in a list is
+outermost.
+
+Built-in factories include:
+
+- `withRetry` for bounded Future and Stream retries.
+- `withTimeout` for Future deadlines and `withStreamTimeout` for idle Stream
+  deadlines.
+- `withDebounce` for pending action requests and prepared-source execution.
+- `withConcurrency` with `ConcurrencyMode.sequential`, `.parallel`, `.droppable`,
+  or `.restartable`.
+- `keepAlive` and `keepAliveFor` for runtime retention.
+
+The package also exposes `ModifierContext`, `RunContext`, `ExecutionContext`,
+`Admission`, `CancellationScope`, and `RuntimeLease` for custom modifiers.
+
+## Reactive example
+
+Alien Signals APIs are re-exported by `package:rill/rill.dart`:
+
+```dart
+final count = signal(1);
+final doubled = computed((_) => count() * 2);
+final stop = effect(() => print('${count()} → ${doubled()}'));
+
+count.set(2);
+stop();
+```
+
+Run the complete example with:
 
 ```sh
 dart run example/rill_example.dart
 ```
 
-The example demonstrates reactive signals, computed values, effects and
-batching, nullable async data and refresh/error transitions, and success,
-failure, cancellation and skipped run outcomes.
+## Development
+
+From this package directory:
+
+```sh
+dart format lib test
+dart analyze
+dart test
+```
+
+The external public API consumer example is in `consumer_test/`.
+
+## Roadmap
+
+Planned work includes shared resources and updates, optimistic state with
+rollback, parameterized families, and Flutter integration. See the
+[root README](../../README.md) for the project overview.
