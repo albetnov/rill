@@ -14,6 +14,7 @@ final class AsyncState<T> {
     this.stackTrace,
     this.activity = AsyncActivity.idle,
     this.isOptimistic = false,
+    this.pendingCount = 0,
   }) : assert(error == null || stackTrace != null);
 
   /// The last published value, which may be null when [hasData] is true.
@@ -34,6 +35,9 @@ final class AsyncState<T> {
   /// Whether the visible value includes an optimistic projection.
   final bool isOptimistic;
 
+  /// Number of queued or executing logical runs.
+  final int pendingCount;
+
   /// Whether this state has no data, error, or active work.
   bool get isIdle =>
       !hasData && error == null && activity == AsyncActivity.idle;
@@ -45,7 +49,8 @@ final class AsyncState<T> {
   bool get isRefreshing => activity == AsyncActivity.refreshing;
 
   /// Whether an action or source operation is pending.
-  bool get isPending => activity == AsyncActivity.pending || isLoading;
+  bool get isPending =>
+      pendingCount > 0 || activity == AsyncActivity.pending || isLoading;
 
   /// Whether a value has been published, including a nullable value.
   bool get isSuccess => hasData && error == null;
@@ -61,6 +66,7 @@ final class AsyncState<T> {
     StackTrace? stackTrace,
     AsyncActivity? activity,
     bool? isOptimistic,
+    int? pendingCount,
     bool clearError = false,
   }) => AsyncState<T>(
     data: identical(data, _notProvided) ? this.data : data as T?,
@@ -69,5 +75,6 @@ final class AsyncState<T> {
     stackTrace: clearError ? null : stackTrace ?? this.stackTrace,
     activity: activity ?? this.activity,
     isOptimistic: isOptimistic ?? this.isOptimistic,
+    pendingCount: pendingCount ?? this.pendingCount,
   );
 }
