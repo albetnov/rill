@@ -5,8 +5,8 @@ Rill is a signal-backed asynchronous state library for Dart. It builds on
 state in the same reactive graph as signals, computed values, and effects.
 
 The pure Dart core currently provides standalone Future and Stream sources,
-explicit actions, and a public modifier system. The implementation lives in
-[`packages/rill`](packages/rill).
+explicit actions, typed resources, and a public modifier and affect system. The
+implementation lives in [`packages/rill`](packages/rill).
 
 ## Available now
 
@@ -14,6 +14,9 @@ The current package includes:
 
 - Lazy Future and Stream sources with reactive dependency tracking.
 - Explicit async actions with FIFO execution by default.
+- Typed resources grouping one source with a record of actions, each bound to a
+  required affect.
+- Non-optimistic `revalidate`, `reconcile`, and `unchanged` affect strategies.
 - Immutable state snapshots and captured run outcomes.
 - Typed middleware, admission, lifecycle hooks, and cooperative cancellation.
 - Retry, timeout, stream timeout, debounce, concurrency, and runtime retention
@@ -23,7 +26,6 @@ The current package includes:
 
 ## Roadmap
 
-- Shared resources with non-optimistic updates and revalidation.
 - Optimistic updates with rollback and concurrent mutation handling.
 - Parameterized families of sources and resources.
 - Flutter widgets and adapters for reactive rendering.
@@ -112,6 +114,36 @@ switch (outcome) {
 }
 save.dispose();
 ```
+
+### Resources and affects
+
+A resource groups a source with a record of typed actions. Every action binding
+requires an affect, so the source update policy is explicit:
+
+```dart
+final counter = resource(
+  source: source<int>(() => 10),
+  actions: (bind) => (
+    increment: bind(
+      (int amount) => amount,
+      affect: reconcile<int, int, int>(
+        (current, amount) => current + amount,
+      ),
+    ),
+    refreshAfterSave: bind(
+      (String value) => value.length,
+      affect: revalidate<int, String, int>(),
+    ),
+  ),
+);
+```
+
+`unchanged<T, I, O>()` is available when an external reactive source supplies
+the authoritative update. Revalidation is lazy for inactive sources and does
+not make the action wait for the fetch. A failed refresh does not turn a
+successful action into a failure. `Resource` is a grouping value: dispose the
+source and each action handle individually, which also allows resources to
+share a source safely.
 
 ### Modifiers
 

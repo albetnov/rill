@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:alien_signals/alien_signals.dart' show Effect, effect;
+import 'package:alien_signals/preset.dart' show setActiveSub;
 
+import 'affect.dart';
 import 'async_state.dart';
 import 'run_outcome.dart';
 import 'runtime_handle.dart';
@@ -23,12 +25,21 @@ final class AsyncSource<T> {
   Completer<T>? _nextCompleter;
   Effect? _dependencyDisposer;
   int _trackingEpoch = 0;
+  AffectSource<T>? _affectSource;
 
   /// The current state; tracked access activates this source.
   AsyncState<T> call() => _handle();
 
   /// Current state without tracking or activation.
   AsyncState<T> peek() => _handle.peek();
+
+  /// Safe mutation capabilities for resource affects bound to this source.
+  ///
+  /// The returned coordinator is shared by every resource that uses this
+  /// source. Its leases preserve an existing runtime without activating a
+  /// cold source.
+  AffectSource<T> get affectSource =>
+      _affectSource ??= _SourceAffectSource<T>(this);
 
   /// Fetches once and returns a captured, non-throwing outcome.
   Future<RunOutcome<T>> refresh() async {
@@ -195,15 +206,15 @@ final class AsyncSource<T> {
     run
         .then<void>(
           (value) {
-            _handle.publishIfCurrent(
+            final published = _handle.publishIfCurrent(
               generation,
               AsyncState<T>(data: value, hasData: true),
             );
-            _completeNext(value);
+            if (published) _completeNext(value);
           },
           onError: (Object error, StackTrace stack) {
             final state = _handle.peek();
-            _handle.publishIfCurrent(
+            final published = _handle.publishIfCurrent(
               generation,
               state.copyWith(
                 error: error,
@@ -211,7 +222,7 @@ final class AsyncSource<T> {
                 activity: AsyncActivity.idle,
               ),
             );
-            _failNext(error, stack);
+            if (published) _failNext(error, stack);
           },
         )
         .whenComplete(() {
@@ -251,15 +262,15 @@ final class AsyncSource<T> {
             preparedKey,
           ).listen(
             (value) {
-              _handle.publishIfCurrent(
+              final published = _handle.publishIfCurrent(
                 generation,
                 AsyncState<T>(data: value, hasData: true),
               );
-              _completeNext(value);
+              if (published) _completeNext(value);
             },
             onError: (Object error, StackTrace stack) {
               final state = _handle.peek();
-              _handle.publishIfCurrent(
+              final published = _handle.publishIfCurrent(
                 generation,
                 state.copyWith(
                   error: error,
@@ -269,19 +280,21 @@ final class AsyncSource<T> {
                       : AsyncActivity.loading,
                 ),
               );
-              _failNext(error, stack);
+              if (published) _failNext(error, stack);
             },
             onDone: () {
               final state = _handle.peek();
-              _handle.publishIfCurrent(
+              final published = _handle.publishIfCurrent(
                 generation,
                 state.copyWith(activity: AsyncActivity.idle),
               );
-              final completer = _nextCompleter;
-              if (completer != null && !completer.isCompleted) {
-                completer.completeError(
-                  StateError('Stream completed without a value'),
-                );
+              if (published) {
+                final completer = _nextCompleter;
+                if (completer != null && !completer.isCompleted) {
+                  completer.completeError(
+                    StateError('Stream completed without a value'),
+                  );
+                }
               }
             },
           );
@@ -567,6 +580,91 @@ final class AsyncSource<T> {
     try {
       hook();
     } catch (_) {}
+  }
+}
+
+final class _SourceAffectSource<T> implements AffectSource<T> {
+  _SourceAffectSource(this.source);
+
+  final AsyncSource<T> source;
+  Future<void> _coordinationTail = Future<void>.value();
+
+  @override
+  AsyncState<T> get snapshot => source.peek();
+
+  @override
+  bool get isObserved => source._handle.isObserved;
+
+  @override
+  RuntimeLease retain() =>
+      source._handle.retain(activate: false, keepsActive: false);
+
+  @override
+  Future<R> coordinate<R>(FutureOr<R> Function() operation) {
+    final result = _coordinationTail.then<R>(
+      (_) => Future<R>.sync(() {
+        final previous = setActiveSub(null);
+        try {
+          return operation();
+        } finally {
+          setActiveSub(previous);
+        }
+      }),
+    );
+    _coordinationTail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
+
+  @override
+  void revalidate() {
+    if (!source._handle.isObserved && !source._handle.isActivelyRetained) {
+      return;
+    }
+    source.invalidate();
+  }
+
+  @override
+  bool reconcile<R>(R result, T Function(T current, R result) update) {
+    final current = source.peek();
+    if (!current.hasData) {
+      revalidate();
+      return false;
+    }
+
+    late final T value;
+    final previous = setActiveSub(null);
+    try {
+      value = update(current.data as T, result);
+    } finally {
+      setActiveSub(previous);
+    }
+    if (source._kind == _SourceKind.future &&
+        current.activity != AsyncActivity.idle &&
+        source._handle.phase == RuntimePhase.active) {
+      source._handle.beginGeneration();
+      source._currentFutureScope?.cancel(
+        'superseded by authoritative reconciliation',
+      );
+      source._currentFutureScope = null;
+      source._futureRun = null;
+    }
+    final activity = source._kind == _SourceKind.future
+        ? AsyncActivity.idle
+        : current.activity;
+    final published = source._handle.publishIfCurrent(
+      source._handle.generation,
+      current.copyWith(
+        data: value,
+        hasData: true,
+        activity: activity,
+        clearError: true,
+      ),
+    );
+    if (published) source._completeNext(value);
+    return true;
   }
 }
 

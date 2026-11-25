@@ -3,18 +3,27 @@ import 'dart:collection';
 
 import 'package:alien_signals/preset.dart' show setActiveSub;
 
+import 'affect.dart';
 import 'async_state.dart';
 import 'modifier.dart';
 import 'run_outcome.dart';
 import 'runtime_handle.dart';
+import 'async_source.dart';
 
 /// A standalone asynchronous command with FIFO execution and reactive state.
 final class AsyncAction<I, O> {
-  AsyncAction._(this._handle, this._operation, this._modifiers);
+  AsyncAction._(
+    this._handle,
+    this._operation,
+    this._modifiers, {
+    FutureOr<_AffectRun<O>> Function(RunContext<I> run, I input)? beginAffect,
+  }) : _beginAffect = beginAffect; // ignore: prefer_initializing_formals
 
   final RuntimeHandle<O> _handle;
   final FutureOr<O> Function(I input) _operation;
   final List<Modifier<I, O>> _modifiers;
+  final FutureOr<_AffectRun<O>> Function(RunContext<I> run, I input)?
+  _beginAffect;
   final Queue<_Invocation<I, O>> _queue = Queue<_Invocation<I, O>>();
   final Set<_Invocation<I, O>> _running = <_Invocation<I, O>>{};
   bool _draining = false;
@@ -150,6 +159,7 @@ final class AsyncAction<I, O> {
   Future<RunOutcome<O>> _runModifiers(_Invocation<I, O> invocation) async {
     final releases = <void Function()>[];
     RunOutcome<O> outcome = RunSkipped<O>();
+    _AffectRun<O>? affectRun;
     try {
       for (final binding in _bindings) {
         final admission = await binding.admit(invocation.context);
@@ -160,6 +170,18 @@ final class AsyncAction<I, O> {
             outcome = RunSkipped<O>(reason);
             return outcome;
         }
+      }
+      if (invocation.context.cancellation.isCancelled) {
+        outcome = RunCancelled<O>(invocation.context.cancellation.reason);
+        return outcome;
+      }
+      final beginAffect = _beginAffect;
+      if (beginAffect != null) {
+        affectRun = await beginAffect(invocation.context, invocation.input);
+      }
+      if (invocation.context.cancellation.isCancelled) {
+        outcome = RunCancelled<O>(invocation.context.cancellation.reason);
+        return outcome;
       }
       for (final binding in _bindings) {
         _ignoreHook(() => binding.onStart(invocation.context));
@@ -186,6 +208,20 @@ final class AsyncAction<I, O> {
           ? RunCancelled<O>(invocation.context.cancellation.reason)
           : RunFailure<O>(error, stackTrace);
     } finally {
+      if (affectRun != null) {
+        try {
+          await affectRun.settle(outcome);
+        } catch (error, stackTrace) {
+          affectRun.recoverFromHookError();
+          Zone.current.handleUncaughtError(error, stackTrace);
+        }
+        try {
+          await affectRun.dispose();
+        } catch (error, stackTrace) {
+          affectRun.recoverFromHookError();
+          Zone.current.handleUncaughtError(error, stackTrace);
+        }
+      }
       for (final binding in _bindings.reversed) {
         _ignoreHook(() => binding.onSettled(outcome));
       }
@@ -317,6 +353,125 @@ AsyncAction<I, O> action<I, O>(
     List.unmodifiable(modifiers ?? <Modifier<I, O>>[]),
   );
   return result;
+}
+
+/// A resource action factory that requires an affect for every action.
+final class ActionBinder<T> {
+  ActionBinder._(this._source);
+
+  final AsyncSource<T> _source;
+
+  /// Creates a typed action bound to this resource's source.
+  AsyncAction<I, O> call<I, O>(
+    FutureOr<O> Function(I input) operation, {
+    required Affect<T, I, O> affect,
+    List<Modifier<I, O>>? modifiers,
+  }) {
+    final source = _source.affectSource;
+    late final AsyncAction<I, O> result;
+    result = AsyncAction<I, O>._(
+      RuntimeHandle<O>(
+        onActivate: (_) => result._bind(),
+        onDispose: (_) => result._disposeBindings(),
+        onObserversChanged: (observed) => result._notifyObservers(observed),
+      ),
+      operation,
+      List.unmodifiable(modifiers ?? <Modifier<I, O>>[]),
+      beginAffect: (run, input) async {
+        final lease = source.retain();
+        try {
+          final context = _BoundAffectContext<T, I, O>(run, source);
+          final transaction = await source.coordinate(
+            () => affect.begin(context, input),
+          );
+          return _AffectRun<O>(
+            settle: (outcome) => source.coordinate<void>(
+              () => switch (outcome) {
+                RunSuccess<O>(:final value) => transaction.onSuccess(value),
+                RunFailure<O>(:final error, :final stackTrace) =>
+                  transaction.onFailure(error, stackTrace),
+                RunCancelled<O>(:final reason) ||
+                RunSkipped<O>(:final reason) => transaction.onCancelled(reason),
+              },
+            ),
+            disposeTransaction: () =>
+                source.coordinate<void>(transaction.onDispose),
+            release: lease.release,
+            recover: source.revalidate,
+          );
+        } catch (_) {
+          lease.release();
+          rethrow;
+        }
+      },
+    );
+    return result;
+  }
+}
+
+/// A typed source and record of actions that affect it.
+///
+/// This is a lightweight grouping, not a runtime owner. Dispose the source and
+/// action handles explicitly; this lets multiple resources safely share one
+/// source without one resource disposing another's source.
+final class Resource<T, A extends Record> {
+  const Resource._(this.source, this.actions);
+
+  /// The primary source shared by the bound actions.
+  final AsyncSource<T> source;
+
+  /// The strongly typed record returned by the action builder.
+  final A actions;
+}
+
+/// Groups a source with a record of actions, each requiring an affect.
+Resource<T, A> resource<T, A extends Record>({
+  required AsyncSource<T> source,
+  required A Function(ActionBinder<T> bind) actions,
+}) {
+  final binder = ActionBinder<T>._(source);
+  final boundActions = actions(binder);
+  return Resource<T, A>._(source, boundActions);
+}
+
+final class _BoundAffectContext<T, I, O> implements AffectContext<T, I, O> {
+  const _BoundAffectContext(this.run, this.source);
+
+  @override
+  final RunContext<I> run;
+
+  @override
+  final AffectSource<T> source;
+}
+
+final class _AffectRun<O> {
+  const _AffectRun({
+    required this.settle,
+    required this.disposeTransaction,
+    required this.release,
+    required this.recover,
+  });
+
+  final FutureOr<void> Function(RunOutcome<O> outcome) settle;
+  final FutureOr<void> Function() disposeTransaction;
+  final void Function() release;
+  final void Function() recover;
+
+  Future<void> dispose() async {
+    try {
+      await disposeTransaction();
+    } finally {
+      release();
+    }
+  }
+
+  void recoverFromHookError() {
+    try {
+      recover();
+    } catch (_) {
+      // Preserve and report the original affect hook failure.
+    }
+  }
 }
 
 final class _ActionModifierContext<I, O> implements ModifierContext<I, O> {

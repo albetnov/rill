@@ -7,4 +7,5 @@ export 'src/async_state.dart';
 export 'src/async_action.dart';
 export 'src/modifier.dart';
 export 'src/async_source.dart';
+export 'src/affect.dart';
 export 'src/run_outcome.dart';

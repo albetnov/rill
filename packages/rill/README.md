@@ -5,7 +5,8 @@ Rill is a signal-backed asynchronous state library for Dart. It re-exports
 signals, computed values, and effects can share one reactive graph.
 
 This package contains the pure Dart core: lazy Future and Stream sources,
-explicit async actions, immutable state snapshots, and a typed modifier system.
+explicit async actions, typed resources, immutable state snapshots, and typed
+modifier and affect systems.
 It is currently unpublished (`publish_to: none`) and requires Dart `^3.13.7`.
 For the repository overview, see the [root README](../../README.md).
 
@@ -78,6 +79,41 @@ observed source stale. `AsyncAction.run(input)` also returns a captured
 pending count. `hasData` distinguishes no value from a successful nullable
 `null`. `RunOutcome<T>` has success, failure, cancellation, and skipped cases.
 
+## Resources and affects
+
+`resource()` groups one `AsyncSource<T>` with a strongly typed record of
+`AsyncAction<I, O>` values. Each action is created through the provided binder
+and must declare an `Affect<T, I, O>`:
+
+```dart
+final counter = resource(
+  source: source<int>(() => 10),
+  actions: (bind) => (
+    increment: bind(
+      (int amount) => amount,
+      affect: reconcile<int, int, int>(
+        (current, amount) => current + amount,
+      ),
+    ),
+    saveName: bind(
+      (String name) => name,
+      affect: revalidate<int, String, String>(),
+    ),
+  ),
+);
+```
+
+Use `revalidate<T, I, O>()` to refresh the source after successful actions,
+`reconcile<T, I, O>(update)` to update its current value from the action result,
+or `unchanged<T, I, O>()` when an external reactive source supplies updates.
+Revalidation stays lazy when the source is inactive and does not delay the
+action result. Refresh errors do not change a successful action outcome.
+
+`Resource` is a lightweight grouping, not a lifecycle owner. Dispose its source
+and action handles individually; this lets multiple resources safely share a
+source. Custom affects implement `Affect<T, I, O>` and return an
+`AffectTransaction<T, I, O>` using only the safe `AffectSource<T>` capabilities.
+
 ## Modifiers
 
 Modifiers implement `Modifier<I, O>` and create per-runtime
@@ -131,6 +167,6 @@ The external public API consumer example is in `consumer_test/`.
 
 ## Roadmap
 
-Planned work includes shared resources and updates, optimistic state with
-rollback, parameterized families, and Flutter integration. See the
+Planned work includes optimistic state with rollback, parameterized families,
+and Flutter integration. See the
 [root README](../../README.md) for the project overview.

@@ -52,6 +52,7 @@ final class RuntimeHandle<T> {
   int _runtimeEpoch = 0;
   int _disposalEpoch = 0;
   int _leaseCount = 0;
+  int _activeLeaseCount = 0;
 
   /// Current runtime phase.
   RuntimePhase get phase => _phase;
@@ -64,6 +65,9 @@ final class RuntimeHandle<T> {
 
   /// Whether the runtime currently has observers.
   bool get isObserved => _state.subs != null;
+
+  /// Whether a lease intentionally keeps the runtime active.
+  bool get isActivelyRetained => _activeLeaseCount > 0;
 
   /// Tracked access to the current state; first observation activates runtime.
   AsyncState<T> call() => _state.get();
@@ -79,12 +83,14 @@ final class RuntimeHandle<T> {
   }
 
   /// Acquires a lease that keeps the runtime active until released.
-  RuntimeLease retain() {
+  RuntimeLease retain({bool activate = true, bool keepsActive = true}) {
     _leaseCount++;
     _disposalEpoch++;
-    _activate();
+    if (keepsActive) _activeLeaseCount++;
+    if (activate) _activate();
     return RuntimeLease._(() {
       _leaseCount--;
+      if (keepsActive) _activeLeaseCount--;
       _scheduleDisposalIfUnowned();
     });
   }
