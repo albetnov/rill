@@ -7,7 +7,7 @@ description: Use when integrating Rill state into Flutter widgets, tracking reac
 
 Import `package:rill_flutter/rill_flutter.dart`; it exports the core Rill APIs too. Create sources and actions outside `build`, with an owner that disposes them when their lifetime ends.
 
-For core Rill primitive selection, source/action behavior, and resource usage, use the independently installed `rill` skill. For core modifier implementation or leak investigation, follow its pointers to the matching reference. The guidance below applies those APIs to Flutter.
+For core Rill primitive selection, source/action behavior, and resource usage, use the independently installed `rill-dart` skill. For core modifier implementation or leak investigation, follow its pointers to the matching reference. The guidance below applies those APIs to Flutter.
 
 ## Track a widget
 
