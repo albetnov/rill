@@ -9,6 +9,7 @@ import 'modifier.dart';
 import 'run_outcome.dart';
 import 'runtime_handle.dart';
 import 'async_source.dart';
+import 'family.dart';
 
 /// A standalone asynchronous command with FIFO execution and reactive state.
 final class AsyncAction<I, O> {
@@ -16,14 +17,16 @@ final class AsyncAction<I, O> {
     this._handle,
     this._operation,
     this._modifiers, {
-    FutureOr<_AffectRun<O>> Function(RunContext<I> run, I input)? beginAffect,
-  }) : _beginAffect = beginAffect; // ignore: prefer_initializing_formals
+    this._beginAffect,
+    this._familyLifecycle,
+  });
 
   final RuntimeHandle<O> _handle;
   final FutureOr<O> Function(I input) _operation;
   final List<Modifier<I, O>> _modifiers;
   final FutureOr<_AffectRun<O>> Function(RunContext<I> run, I input)?
   _beginAffect;
+  FamilyLifecycle? _familyLifecycle;
   final Queue<_Invocation<I, O>> _queue = Queue<_Invocation<I, O>>();
   final Set<_Invocation<I, O>> _running = <_Invocation<I, O>>{};
   bool _draining = false;
@@ -35,13 +38,17 @@ final class AsyncAction<I, O> {
   bool _concurrencyConfigured = false;
 
   /// Reads the current action state without starting an invocation.
-  AsyncState<O> call() => _handle();
+  AsyncState<O> call() {
+    _familyLifecycle?.checkCurrent();
+    return _handle();
+  }
 
   /// Reads a state snapshot without tracking or activating the runtime.
   AsyncState<O> peek() => _handle.peek();
 
   /// Enqueues [input] and completes with this invocation's captured outcome.
   Future<RunOutcome<O>> run(I input) {
+    _familyLifecycle?.checkCurrent();
     final lease = _handle.retain();
     final context = RunContext<I>(
       id: ++_nextRunId,
@@ -95,6 +102,7 @@ final class AsyncAction<I, O> {
 
   /// Clears the last terminal state when no invocation is queued or running.
   bool reset() {
+    _familyLifecycle?.checkCurrent();
     if (_pendingCount != 0) return false;
     _handle.publishIfCurrent(_handle.generation, AsyncState<O>());
     return true;
@@ -107,6 +115,23 @@ final class AsyncAction<I, O> {
       invocation.lease.release();
     }
     _handle.dispose();
+  }
+
+  void attachFamilyLifecycle(FamilyLifecycle lifecycle) {
+    final existing = _familyLifecycle;
+    if (existing != null && !identical(existing, lifecycle)) {
+      throw StateError(
+        'An action runtime cannot belong to two family entries.',
+      );
+    }
+    _familyLifecycle = lifecycle;
+    lifecycle.register(dispose);
+    if (_handle.phase == RuntimePhase.active) {
+      lifecycle.runtimeActivated(this);
+    }
+    if (_handle.isActivelyRetained) {
+      lifecycle.runtimeLeaseChanged(this, 1);
+    }
   }
 
   Future<void> _drain() async {
@@ -347,6 +372,8 @@ AsyncAction<I, O> action<I, O>(
     onActivate: (_) => result._bind(),
     onDispose: (_) => result._disposeBindings(),
     onObserversChanged: (observed) => result._notifyObservers(observed),
+    onLeaseCountChanged: (count) =>
+        result._familyLifecycle?.runtimeLeaseChanged(result, count),
   );
   result = AsyncAction<I, O>._(
     handle,
@@ -358,9 +385,10 @@ AsyncAction<I, O> action<I, O>(
 
 /// A resource action factory that requires an affect for every action.
 final class ActionBinder<T> {
-  ActionBinder._(this._source);
+  ActionBinder._(this._source) : _familyLifecycle = _source.familyLifecycle;
 
   final AsyncSource<T> _source;
+  FamilyLifecycle? _familyLifecycle;
 
   /// Creates a typed action bound to this resource's source.
   AsyncAction<I, O> call<I, O>(
@@ -372,9 +400,17 @@ final class ActionBinder<T> {
     late final AsyncAction<I, O> result;
     result = AsyncAction<I, O>._(
       RuntimeHandle<O>(
-        onActivate: (_) => result._bind(),
-        onDispose: (_) => result._disposeBindings(),
+        onActivate: (_) {
+          result._familyLifecycle?.runtimeActivated(result);
+          result._bind();
+        },
+        onDispose: (_) {
+          result._familyLifecycle?.runtimeBecameIdle(result);
+          result._disposeBindings();
+        },
         onObserversChanged: (observed) => result._notifyObservers(observed),
+        onLeaseCountChanged: (count) =>
+            result._familyLifecycle?.runtimeLeaseChanged(result, count),
       ),
       operation,
       List.unmodifiable(modifiers ?? <Modifier<I, O>>[]),
@@ -386,32 +422,65 @@ final class ActionBinder<T> {
             () => affect.begin(context, input),
           );
           return _AffectRun<O>(
-            onTimeout: (lateSettlement) => source.coordinate<void>(() {
-              transaction.onUncertain(TimeoutException('Operation timed out'));
-              source.revalidateAfter(lateSettlement);
-            }),
-            settle: (outcome) => source.coordinate<void>(
-              () => switch (outcome) {
-                RunSuccess<O>(:final value) => transaction.onSuccess(value),
-                RunFailure<O>(:final error, :final stackTrace) =>
-                  transaction.onFailure(error, stackTrace),
-                RunCancelled<O>(:final reason) ||
-                RunSkipped<O>(:final reason) => transaction.onCancelled(reason),
-              },
-            ),
-            disposeTransaction: () =>
-                source.coordinate<void>(transaction.onDispose),
+            onTimeout: (lateSettlement) {
+              if (_familyLifecycle?.isTerminal == true) {
+                return Future<void>.value();
+              }
+              return source.coordinate<void>(() {
+                transaction.onUncertain(
+                  TimeoutException('Operation timed out'),
+                );
+                source.revalidateAfter(lateSettlement);
+              });
+            },
+            settle: (outcome) {
+              if (_familyLifecycle?.isTerminal == true) {
+                return Future<void>.value();
+              }
+              return source.coordinate<void>(
+                () => switch (outcome) {
+                  RunSuccess<O>(:final value) => transaction.onSuccess(value),
+                  RunFailure<O>(:final error, :final stackTrace) =>
+                    transaction.onFailure(error, stackTrace),
+                  RunCancelled<O>(:final reason) ||
+                  RunSkipped<O>(
+                    :final reason,
+                  ) => transaction.onCancelled(reason),
+                },
+              );
+            },
+            disposeTransaction: () {
+              if (_familyLifecycle?.isTerminal == true) {
+                return transaction.onDispose();
+              }
+              return source.coordinate<void>(transaction.onDispose);
+            },
             release: lease.release,
-            recover: source.revalidate,
+            recover: () {
+              if (_familyLifecycle?.isTerminal != true) source.revalidate();
+            },
           );
         } catch (_) {
           lease.release();
           rethrow;
         }
       },
+      familyLifecycle: _familyLifecycle,
     );
+    _familyLifecycle?.register(result.dispose);
+    _actions.add(result);
     return result;
   }
+
+  void _attachFamilyLifecycle(FamilyLifecycle lifecycle) {
+    _familyLifecycle = lifecycle;
+    for (final action in _actions) {
+      action.attachFamilyLifecycle(lifecycle);
+    }
+  }
+
+  final Set<AsyncAction<dynamic, dynamic>> _actions =
+      <AsyncAction<dynamic, dynamic>>{};
 }
 
 /// A typed source and record of actions that affect it.
@@ -420,23 +489,70 @@ final class ActionBinder<T> {
 /// action handles explicitly; this lets multiple resources safely share one
 /// source without one resource disposing another's source.
 final class Resource<T, A extends Record> {
-  const Resource._(this.source, this.actions);
+  const Resource._(this.source, this.actions, this._binder);
+
+  final ActionBinder<T> _binder;
 
   /// The primary source shared by the bound actions.
   final AsyncSource<T> source;
 
   /// The strongly typed record returned by the action builder.
   final A actions;
+
+  void _attachFamilyLifecycle(FamilyLifecycle lifecycle) {
+    source.attachFamilyLifecycle(lifecycle);
+    _binder._attachFamilyLifecycle(lifecycle);
+  }
 }
 
 /// Groups a source with a record of actions, each requiring an affect.
-Resource<T, A> resource<T, A extends Record>({
-  required AsyncSource<T> source,
-  required A Function(ActionBinder<T> bind) actions,
-}) {
-  final binder = ActionBinder<T>._(source);
-  final boundActions = actions(binder);
-  return Resource<T, A>._(source, boundActions);
+final class ResourceFactory {
+  const ResourceFactory();
+
+  Resource<T, A> call<T, A extends Record>({
+    required AsyncSource<T> source,
+    required A Function(ActionBinder<T> bind) actions,
+  }) {
+    final binder = ActionBinder<T>._(source);
+    final boundActions = actions(binder);
+    return Resource<T, A>._(source, boundActions, binder);
+  }
+
+  /// Creates a lazily populated family of resources keyed by stable equality.
+  ResourceFamily<K, T, A> family<K, T, A extends Record>(
+    Resource<T, A> Function(K key) create, {
+    int maxEntries = 64,
+    Duration idleTtl = const Duration(seconds: 30),
+  }) => ResourceFamily<K, T, A>._(
+    FamilyRegistry<K, Resource<T, A>>(
+      maxEntries: maxEntries,
+      idleTtl: idleTtl,
+      create: (key, lifecycle) =>
+          create(key).._attachFamilyLifecycle(lifecycle),
+    ),
+  );
+}
+
+/// Callable resource factory with parameterized family support.
+const resource = ResourceFactory();
+
+/// Equality-keyed family of lazily constructed resources.
+final class ResourceFamily<K, T, A extends Record> {
+  const ResourceFamily._(this._registry);
+
+  final FamilyRegistry<K, Resource<T, A>> _registry;
+
+  /// Returns the canonical resource for [key] without starting source I/O.
+  Resource<T, A> call(K key) => _registry[key];
+
+  /// Evicts [key] and terminally disposes its source and action runtimes.
+  bool evict(K key) => _registry.evict(key);
+
+  /// Terminally disposes every resident resource and this family.
+  void dispose() => _registry.dispose();
+
+  /// Number of resident resource entries, including idle entries.
+  int get length => _registry.length;
 }
 
 final class _BoundAffectContext<T, I, O> implements AffectContext<T, I, O> {

@@ -63,6 +63,9 @@ Future<void> main() async {
 - `source<T>(loader)` creates a lazy Future source.
 - `source.stream<T>(loader)` creates a lazy Stream source with one shared
   subscription per active runtime.
+- `source.family<K, T>(loader)` and `source.streamFamily<K, T>(loader)` create
+  equality-keyed Future and Stream families. Family lookups create inert handles;
+  equal keys share a handle while its entry is resident.
 - `source.prepared<K, T>(prepare)` and
   `source.streamPrepared<K, T>(prepare)` capture reactive inputs and a stable
   key before execution is admitted.
@@ -78,6 +81,17 @@ observed source stale. `AsyncAction.run(input)` also returns a captured
 `AsyncState<T>` exposes data, `hasData`, error, activity, optimistic status, and
 pending count. `hasData` distinguishes no value from a successful nullable
 `null`. `RunOutcome<T>` has success, failure, cancellation, and skipped cases.
+
+Families default to a 30-second idle TTL and a 64-entry dormant-entry bound;
+both can be configured when declaring a family. A lookup that is never observed
+still expires. Active observers, keep-alive leases, and pending action work keep
+their key alive; actively retained keys may exceed the dormant-entry bound.
+When idle entries fill the bound, the least recently used idle entry is evicted.
+`family.evict(key)` and `family.dispose()` provide explicit teardown. Evicted
+handles are terminal: `peek()` remains available as an inert snapshot, while
+tracked reads, refresh, invalidation, and action execution throw a `StateError`.
+Acquire the key again through the family to get its new canonical handle.
+Equality keys must have stable `==` and `hashCode` implementations.
 
 ## Resources and affects
 
@@ -113,6 +127,13 @@ action result. Refresh errors do not change a successful action outcome.
 and action handles individually; this lets multiple resources safely share a
 source. Custom affects implement `Affect<T, I, O>` and return an
 `AffectTransaction<T, I, O>` using only the safe `AffectSource<T>` capabilities.
+
+`resource.family<K, T, A>(create)` groups resources by key and returns the same
+resident resource for equal keys. Resource family entries are eviction units:
+source and action observers, keep-alive leases, and in-flight actions retain the
+entry. Per-key `evict(key)` and family `dispose()` terminally dispose all child
+runtimes. Resource family lookups also remain lazy as long as `create` only
+declares sources and actions without reading or refreshing them.
 
 `optimistic<T, I, O>(project, confirms: ...)` adds a visible projection after
 action admission. Projections replay over each authoritative source value, so
@@ -182,5 +203,5 @@ The external public API consumer example is in `consumer_test/`.
 
 ## Roadmap
 
-Planned work includes parameterized families and Flutter integration. See the
-[root README](../../README.md) for the project overview.
+Planned work includes Flutter integration. See the [root README](../../README.md)
+for the project overview.

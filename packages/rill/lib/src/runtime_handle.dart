@@ -36,6 +36,7 @@ final class RuntimeHandle<T> {
     required this.onActivate,
     required this.onDispose,
     this.onObserversChanged,
+    this.onLeaseCountChanged,
   }) {
     _state = ObservableAsyncState<T>(
       initial ?? AsyncState<T>(),
@@ -47,6 +48,7 @@ final class RuntimeHandle<T> {
   final void Function(int generation) onActivate;
   final void Function(int generation) onDispose;
   final void Function(bool hasObservers)? onObserversChanged;
+  final void Function(int leaseCount)? onLeaseCountChanged;
   RuntimePhase _phase = RuntimePhase.dormant;
   int _generation = 0;
   int _runtimeEpoch = 0;
@@ -85,12 +87,14 @@ final class RuntimeHandle<T> {
   /// Acquires a lease that keeps the runtime active until released.
   RuntimeLease retain({bool activate = true, bool keepsActive = true}) {
     _leaseCount++;
+    onLeaseCountChanged?.call(_leaseCount);
     _disposalEpoch++;
     if (keepsActive) _activeLeaseCount++;
     if (activate) _activate();
     return RuntimeLease._(() {
       _leaseCount--;
       if (keepsActive) _activeLeaseCount--;
+      onLeaseCountChanged?.call(_leaseCount);
       _scheduleDisposalIfUnowned();
     });
   }

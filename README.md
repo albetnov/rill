@@ -16,7 +16,10 @@ The current package includes:
 - Explicit async actions with FIFO execution by default.
 - Typed resources grouping one source with a record of actions, each bound to a
   required affect.
+- Equality-keyed Future, Stream, and resource families with lazy lookup,
+  retention-aware eviction, and explicit teardown.
 - Non-optimistic `revalidate`, `reconcile`, and `unchanged` affect strategies.
+- Optimistic updates with selective rollback and concurrent mutation handling.
 - Immutable state snapshots and captured run outcomes.
 - Typed middleware, admission, lifecycle hooks, and cooperative cancellation.
 - Retry, timeout, stream timeout, debounce, concurrency, and runtime retention
@@ -26,8 +29,6 @@ The current package includes:
 
 ## Roadmap
 
-- Optimistic updates with rollback and concurrent mutation handling.
-- Parameterized families of sources and resources.
 - Flutter widgets and adapters for reactive rendering.
 - Stabilization and release preparation for the Dart and Flutter packages.
 

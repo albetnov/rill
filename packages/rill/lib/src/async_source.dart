@@ -5,17 +5,44 @@ import 'package:alien_signals/preset.dart' show setActiveSub;
 
 import 'affect.dart';
 import 'async_state.dart';
+import 'family.dart';
 import 'run_outcome.dart';
 import 'runtime_handle.dart';
 import 'modifier.dart';
 
 /// A lazy reactive handle for a Future or Stream value.
 final class AsyncSource<T> {
-  AsyncSource._(this._handle, this._kind, this._modifiers);
+  AsyncSource._(
+    this._handle,
+    this._kind,
+    this._modifiers,
+    this._familyLifecycle,
+  );
 
   final RuntimeHandle<T> _handle;
   final _SourceKind _kind;
   final List<Modifier<NoInput, T>> _modifiers;
+  FamilyLifecycle? _familyLifecycle;
+
+  /// The lifecycle associated with this source's family entry, if any.
+  FamilyLifecycle? get familyLifecycle => _familyLifecycle;
+
+  /// Attaches this source to [lifecycle] and registers its teardown.
+  void attachFamilyLifecycle(FamilyLifecycle lifecycle) {
+    final existing = _familyLifecycle;
+    if (existing != null && !identical(existing, lifecycle)) {
+      throw StateError('A source runtime cannot belong to two family entries.');
+    }
+    _familyLifecycle = lifecycle;
+    lifecycle.register(dispose);
+    if (_handle.phase == RuntimePhase.active) {
+      lifecycle.runtimeActivated(this);
+    }
+    if (_handle.isActivelyRetained) {
+      lifecycle.runtimeLeaseChanged(this, 1);
+    }
+  }
+
   List<ModifierBinding<NoInput, T>> _bindings = <ModifierBinding<NoInput, T>>[];
   int _nextRunId = 0;
   CancellationScope? _currentFutureScope;
@@ -71,7 +98,10 @@ final class AsyncSource<T> {
   }
 
   /// The current state; tracked access activates this source.
-  AsyncState<T> call() => _handle();
+  AsyncState<T> call() {
+    _familyLifecycle?.checkCurrent();
+    return _handle();
+  }
 
   /// Current state without tracking or activation.
   AsyncState<T> peek() => _handle.peek();
@@ -86,6 +116,7 @@ final class AsyncSource<T> {
 
   /// Fetches once and returns a captured, non-throwing outcome.
   Future<RunOutcome<T>> refresh() async {
+    _familyLifecycle?.checkCurrent();
     final lease = _handle.retain();
     try {
       if (_kind == _SourceKind.stream) {
@@ -111,6 +142,7 @@ final class AsyncSource<T> {
 
   /// Marks this source stale and refreshes it only while observed.
   void invalidate() {
+    _familyLifecycle?.checkCurrent();
     _invalidated = true;
     if (_handle.phase != RuntimePhase.active) return;
     final generation = _handle.beginGeneration();
@@ -143,6 +175,7 @@ final class AsyncSource<T> {
 
   /// One-shot authoritative result. Errors and empty stream completion throw.
   Future<T> get future {
+    _familyLifecycle?.checkCurrent();
     final current = _base;
     if (!_invalidated &&
         current.hasData &&
@@ -168,6 +201,7 @@ final class AsyncSource<T> {
   void dispose() => _handle.dispose();
 
   void _activate(int generation) {
+    _familyLifecycle?.runtimeActivated(this);
     _bindModifiers();
     final epoch = ++_trackingEpoch;
     scheduleMicrotask(() {
@@ -391,6 +425,7 @@ final class AsyncSource<T> {
   }
 
   void _dispose(int generation) {
+    _familyLifecycle?.runtimeBecameIdle(this);
     _authoritativeState = null;
     for (final layer in _projectionLayers) {
       layer.active = false;
@@ -651,13 +686,16 @@ final class _SourceAffectSource<T> implements AffectSource<T> {
   bool get isObserved => source._handle.isObserved;
 
   @override
-  RuntimeLease retain() =>
-      source._handle.retain(activate: false, keepsActive: false);
+  RuntimeLease retain() {
+    source._familyLifecycle?.checkCurrent();
+    return source._handle.retain(activate: false, keepsActive: false);
+  }
 
   @override
   Future<R> coordinate<R>(FutureOr<R> Function() operation) {
     final result = _coordinationTail.then<R>(
       (_) => Future<R>.sync(() {
+        source._familyLifecycle?.checkCurrent();
         final previous = setActiveSub(null);
         try {
           return operation();
@@ -679,6 +717,7 @@ final class _SourceAffectSource<T> implements AffectSource<T> {
     T Function(T current, I input) update, {
     bool Function(T authoritative, I input)? confirms,
   }) {
+    source._familyLifecycle?.checkCurrent();
     final base = source._base;
     if (!base.hasData) {
       source.affectSource.revalidate();
@@ -698,6 +737,7 @@ final class _SourceAffectSource<T> implements AffectSource<T> {
 
   @override
   void revalidate() {
+    source._familyLifecycle?.checkCurrent();
     source.invalidate();
   }
 
@@ -710,6 +750,7 @@ final class _SourceAffectSource<T> implements AffectSource<T> {
       lateSettlement.then<void>((_) {
         final target = weakSource.target;
         if (target == null ||
+            target._familyLifecycle?.isTerminal == true ||
             target._handle.phase == RuntimePhase.disposed ||
             target._handle.runtimeEpoch != epoch) {
           return;
@@ -721,6 +762,7 @@ final class _SourceAffectSource<T> implements AffectSource<T> {
 
   @override
   bool reconcile<R>(R result, T Function(T current, R result) update) {
+    source._familyLifecycle?.checkCurrent();
     final current = source._base;
     if (!current.hasData) {
       revalidate();
@@ -849,20 +891,71 @@ final class SourceFactory {
   AsyncSource<T> call<T>(
     FutureOr<T> Function() loader, {
     List<Modifier<NoInput, T>>? modifiers,
+  }) => _createFuture<T>(loader, modifiers: modifiers);
+
+  AsyncSource<T> _createFuture<T>(
+    FutureOr<T> Function() loader, {
+    List<Modifier<NoInput, T>>? modifiers,
+    FamilyLifecycle? familyLifecycle,
   }) {
     late AsyncSource<T> source;
     final handle = RuntimeHandle<T>(
       onActivate: (generation) => source._activate(generation),
       onDispose: (generation) => source._dispose(generation),
       onObserversChanged: (observed) => source._notifyObservers(observed),
+      onLeaseCountChanged: (count) =>
+          familyLifecycle?.runtimeLeaseChanged(source, count),
     );
     source = AsyncSource<T>._(
       handle,
       _SourceKind.future,
       List.unmodifiable(modifiers ?? <Modifier<NoInput, T>>[]),
+      familyLifecycle,
     ).._loaderValue = loader;
+    familyLifecycle?.register(source.dispose);
     return source;
   }
+
+  /// Creates a Future-backed source family keyed by stable equality.
+  ///
+  /// Lookup is lazy. Unobserved entries expire after [idleTtl] (30 seconds by
+  /// default); [maxEntries] bounds dormant entries, while actively observed or
+  /// retained keys remain alive until they become idle. Evicted handles are
+  /// terminal and callers must acquire them again through this family.
+  SourceFamily<K, T> family<K, T>(
+    FutureOr<T> Function(K key) loader, {
+    List<Modifier<NoInput, T>>? modifiers,
+    int maxEntries = 64,
+    Duration idleTtl = const Duration(seconds: 30),
+  }) => SourceFamily<K, T>._(
+    FamilyRegistry<K, AsyncSource<T>>(
+      maxEntries: maxEntries,
+      idleTtl: idleTtl,
+      create: (key, lifecycle) => _createFuture<T>(
+        () => loader(key),
+        modifiers: modifiers,
+        familyLifecycle: lifecycle,
+      ),
+    ),
+  );
+
+  /// Creates a Stream-backed source family keyed by stable equality.
+  SourceFamily<K, T> streamFamily<K, T>(
+    Stream<T> Function(K key) loader, {
+    List<Modifier<NoInput, T>>? modifiers,
+    int maxEntries = 64,
+    Duration idleTtl = const Duration(seconds: 30),
+  }) => SourceFamily<K, T>._(
+    FamilyRegistry<K, AsyncSource<T>>(
+      maxEntries: maxEntries,
+      idleTtl: idleTtl,
+      create: (key, lifecycle) => _createStream<T>(
+        () => loader(key),
+        modifiers: modifiers,
+        familyLifecycle: lifecycle,
+      ),
+    ),
+  );
 
   /// Creates a source that captures a key before modifiers may defer execution.
   AsyncSource<T> prepared<K, T>(
@@ -880,18 +973,28 @@ final class SourceFactory {
   AsyncSource<T> stream<T>(
     Stream<T> Function() loader, {
     List<Modifier<NoInput, T>>? modifiers,
+  }) => _createStream<T>(loader, modifiers: modifiers);
+
+  AsyncSource<T> _createStream<T>(
+    Stream<T> Function() loader, {
+    List<Modifier<NoInput, T>>? modifiers,
+    FamilyLifecycle? familyLifecycle,
   }) {
     late AsyncSource<T> source;
     final handle = RuntimeHandle<T>(
       onActivate: (generation) => source._activate(generation),
       onDispose: (generation) => source._dispose(generation),
       onObserversChanged: (observed) => source._notifyObservers(observed),
+      onLeaseCountChanged: (count) =>
+          familyLifecycle?.runtimeLeaseChanged(source, count),
     );
     source = AsyncSource<T>._(
       handle,
       _SourceKind.stream,
       List.unmodifiable(modifiers ?? <Modifier<NoInput, T>>[]),
+      familyLifecycle,
     ).._streamLoaderValue = loader;
+    familyLifecycle?.register(source.dispose);
     return source;
   }
 
@@ -935,3 +1038,22 @@ final class PreparedStreamSource<K, T> {
 
 /// Factory for lazy Future and Stream sources.
 const source = SourceFactory();
+
+/// Equality-keyed family of lazy Future or Stream sources.
+final class SourceFamily<K, T> {
+  const SourceFamily._(this._registry);
+
+  final FamilyRegistry<K, AsyncSource<T>> _registry;
+
+  /// Returns the canonical source for [key], creating an inert handle if needed.
+  AsyncSource<T> call(K key) => _registry[key];
+
+  /// Evicts [key] and terminally disposes its runtime, if resident.
+  bool evict(K key) => _registry.evict(key);
+
+  /// Terminally disposes every resident entry and this family.
+  void dispose() => _registry.dispose();
+
+  /// Number of resident entries, including entries awaiting idle eviction.
+  int get length => _registry.length;
+}
