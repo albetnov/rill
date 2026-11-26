@@ -88,6 +88,18 @@ final class FamilyRegistry<K, V> {
 
   int get length => _entries.length;
 
+  bool get isDisposed => _isDisposed;
+
+  ({int active, int retained}) get diagnosticCounts {
+    var active = 0;
+    var retained = 0;
+    for (final entry in _entries.values) {
+      if (entry.lifecycle._activeRuntimes.isNotEmpty) active++;
+      if (entry.lifecycle._leasedRuntimes.isNotEmpty) retained++;
+    }
+    return (active: active, retained: retained);
+  }
+
   V operator [](K key) {
     if (_isDisposed) throw StateError('This family has been disposed.');
     final existing = _entries.remove(key);

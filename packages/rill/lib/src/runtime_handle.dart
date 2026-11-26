@@ -68,6 +68,9 @@ final class RuntimeHandle<T> {
   /// Whether the runtime currently has observers.
   bool get isObserved => _state.subs != null;
 
+  /// The number of unreleased leases held on this runtime.
+  int get retentionLeaseCount => _leaseCount;
+
   /// Whether a lease intentionally keeps the runtime active.
   bool get isActivelyRetained => _activeLeaseCount > 0;
 

@@ -208,6 +208,29 @@ dart analyze
 dart test
 ```
 
+## Diagnostics
+
+Import `package:rill/diagnostics.dart` to inspect immutable snapshots without
+activating, observing, or retaining a handle. Inspection inside a reactive
+effect does not establish a dependency. Family inspection reports aggregate
+counts without looking up keys or extending their idle lifetime.
+
+```dart
+import 'package:rill/diagnostics.dart';
+
+final snapshot = inspect(profile);
+if (snapshot case SourceDiagnostics(:final status, :final streamSubscribed)) {
+  print('$status; subscribed: $streamSubscribed');
+}
+
+final familySnapshot = inspectFamily(users);
+print('${familySnapshot.residentEntryCount} resident entries');
+```
+
+Snapshots are point-in-time values. Source and action snapshots report runtime
+lifecycle, observer, and retention details, plus their operation-specific
+counts. Family snapshots report resident, active, and retained entry totals.
+
 The external public API consumer example is in `consumer_test/`.
 
 Run the local runtime-churn benchmark with `dart run benchmark/runtime_churn.dart`.

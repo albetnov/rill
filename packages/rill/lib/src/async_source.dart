@@ -6,6 +6,7 @@ import 'package:alien_signals/preset.dart' show setActiveSub;
 import 'affect.dart';
 import 'async_state.dart';
 import 'family.dart';
+import 'diagnostic_types.dart';
 import 'run_outcome.dart';
 import 'runtime_handle.dart';
 import 'modifier.dart';
@@ -671,6 +672,33 @@ final class AsyncSource<T> {
       hook();
     } catch (_) {}
   }
+}
+
+/// Creates a passive diagnostic snapshot for [source].
+SourceDiagnostics sourceDiagnostics<T>(AsyncSource<T> source) {
+  final handle = source._handle;
+  return SourceDiagnostics(
+    status: switch (handle.phase) {
+      RuntimePhase.dormant => RuntimeStatus.dormant,
+      RuntimePhase.activating || RuntimePhase.active => RuntimeStatus.active,
+      RuntimePhase.disposed => RuntimeStatus.disposed,
+    },
+    isObserved: handle.isObserved,
+    retentionLeaseCount: handle.retentionLeaseCount,
+    streamSubscribed: source._subscription != null,
+    optimisticLayerCount: source._projectionLayers.length,
+  );
+}
+
+/// Creates an aggregate diagnostic snapshot for [family].
+FamilyDiagnostics sourceFamilyDiagnostics<K, T>(SourceFamily<K, T> family) {
+  final counts = family._registry.diagnosticCounts;
+  return FamilyDiagnostics(
+    isDisposed: family._registry.isDisposed,
+    residentEntryCount: family._registry.length,
+    activeEntryCount: counts.active,
+    retainedEntryCount: counts.retained,
+  );
 }
 
 final class _SourceAffectSource<T> implements AffectSource<T> {

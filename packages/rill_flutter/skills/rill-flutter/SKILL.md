@@ -60,4 +60,6 @@ Unmounting a tracked widget releases its observation, but does not dispose a sha
 
 Call `action.run(input)` from an event handler; it returns `RunSuccess`, `RunFailure`, `RunCancelled`, or `RunSkipped`. Reading `action()` tracks action state and does not execute it. To connect an existing handle to a Flutter API requiring `ValueListenable`, use `handle.asValueListenable()` with `ValueListenableBuilder`. The adapter is stable per handle, observes from the first listener until the last is removed, and needs no separate disposal. Without listeners, `.value` is the most recently observed snapshot. Dispose the underlying handle according to its owner's lifetime.
 
+For passive lifecycle inspection, import `package:rill/diagnostics.dart` and use `inspect(handle)` or `inspectFamily(family)`. Diagnostic snapshots do not subscribe widgets or trigger rebuilds; use tracked reads or `ValueListenable` adapters for rendered state.
+
 Write widget tests that pump state changes, verify relevant loading/error/data behavior and deferred tracking boundaries, and unmount to check teardown. Read [widget testing](references/widget-testing.md) for detailed patterns. Run `flutter analyze` and `flutter test` in the consumer package.

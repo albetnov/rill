@@ -10,6 +10,7 @@ import 'run_outcome.dart';
 import 'runtime_handle.dart';
 import 'async_source.dart';
 import 'family.dart';
+import 'diagnostic_types.dart';
 
 /// A standalone asynchronous command with FIFO execution and reactive state.
 final class AsyncAction<I, O> {
@@ -352,6 +353,22 @@ final class AsyncAction<I, O> {
   }
 }
 
+/// Creates a passive diagnostic snapshot for [action].
+ActionDiagnostics actionDiagnostics<I, O>(AsyncAction<I, O> action) {
+  final handle = action._handle;
+  return ActionDiagnostics(
+    status: switch (handle.phase) {
+      RuntimePhase.dormant => RuntimeStatus.dormant,
+      RuntimePhase.activating || RuntimePhase.active => RuntimeStatus.active,
+      RuntimePhase.disposed => RuntimeStatus.disposed,
+    },
+    isObserved: handle.isObserved,
+    retentionLeaseCount: handle.retentionLeaseCount,
+    pendingExecutionCount: action._pendingCount,
+    executingCount: action._running.length,
+  );
+}
+
 final class _Invocation<I, O> {
   _Invocation(this.input, this.lease, this.generation, this.context);
 
@@ -553,6 +570,19 @@ final class ResourceFamily<K, T, A extends Record> {
 
   /// Number of resident resource entries, including idle entries.
   int get length => _registry.length;
+}
+
+/// Creates an aggregate diagnostic snapshot for [family].
+FamilyDiagnostics resourceFamilyDiagnostics<K, T, A extends Record>(
+  ResourceFamily<K, T, A> family,
+) {
+  final counts = family._registry.diagnosticCounts;
+  return FamilyDiagnostics(
+    isDisposed: family._registry.isDisposed,
+    residentEntryCount: family._registry.length,
+    activeEntryCount: counts.active,
+    retainedEntryCount: counts.retained,
+  );
 }
 
 final class _BoundAffectContext<T, I, O> implements AffectContext<T, I, O> {

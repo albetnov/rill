@@ -148,3 +148,7 @@ The owner that creates a standalone source, action, family, effect, subscription
 Runtime disposal and terminal family eviction differ: disposing a standalone source or action tears down its current runtime and resets its state, so a later tracked read or run can activate it again. Eviction terminally invalidates a family entry; its old handles cannot be used for new tracked reads or executions, and callers reacquire the key through the family. Inert `peek()` remains available on an evicted source handle.
 
 For detailed leak investigation, read [lifecycle and leak checks](references/lifecycle.md). For deterministic asynchronous test strategy, read [testing](references/testing.md).
+
+## Inspect diagnostics
+
+Import `package:rill/diagnostics.dart` when a consumer needs a point-in-time view of runtime or family lifecycle. `inspect(handle)` returns a typed immutable snapshot for sources and actions; `inspectFamily(family)` reports aggregate resident, active, and retained entry counts. These calls do not activate, observe, retain, or refresh idle lifetimes. Treat snapshots as values that can become stale immediately; they are not reactive state and must not drive UI updates. Use the [testing reference](references/testing.md) for behavioral assertions.
