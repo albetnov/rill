@@ -6,7 +6,9 @@ state in the same reactive graph as signals, computed values, and effects.
 
 The pure Dart core currently provides standalone Future and Stream sources,
 explicit actions, typed resources, and a public modifier and affect system. The
-implementation lives in [`packages/rill`](packages/rill).
+implementation lives in [`packages/rill`](packages/rill). Flutter bindings,
+tracked widgets, and a `ValueListenable` adapter are available in
+[`packages/rill_flutter`](packages/rill_flutter).
 
 ## Available now
 
@@ -26,11 +28,14 @@ The current package includes:
   modifiers.
 - Prepared sources that capture reactive inputs and a stable key before
   execution is admitted.
+- Flutter `TrackedWidget`, `TrackedStatefulWidget`, `TrackedBuilder`, and
+  lazy source `ValueListenable` adapters.
 
-## Roadmap
+## Flutter package
 
-- Flutter widgets and adapters for reactive rendering.
-- Stabilization and release preparation for the Dart and Flutter packages.
+The Flutter package requires Dart `^3.13.7` and Flutter `>=3.47.9`.
+See [`packages/rill_flutter/README.md`](packages/rill_flutter/README.md) for
+tracked build usage and the adapter lifecycle.
 
 ## Getting started
 
@@ -198,3 +203,11 @@ An external consumer example is maintained at
 [`packages/rill/consumer_test`](packages/rill/consumer_test). See the
 package README for API details. Contributions should include deterministic
 tests for behavior changes.
+
+Run Flutter integration verification from `packages/rill_flutter`:
+
+```sh
+dart format lib test example/lib
+flutter analyze
+flutter test
+```
