@@ -204,7 +204,31 @@ dart test
 
 The external public API consumer example is in `consumer_test/`.
 
-## Roadmap
+Run the local runtime-churn benchmark with `dart run benchmark/runtime_churn.dart`.
+It reports median elapsed time across seven warmed rounds of 100,000 operations
+for cold source construction/disposal and equal-key family lookup, alongside a
+plain Dart `Map` lookup baseline. Results depend on the Dart SDK and machine;
+this harness is for repeatable local comparisons and does not establish a
+cross-library performance claim.
+On the recorded Linux x86_64 run with Dart 3.13.7, median results were 4.6
+ns/op for `Map` lookup, 642.1 ns/op for cold source construction/disposal, and
+2791.5 ns/op for equal-key family lookup plus read. Raw samples and the exact
+command are available by rerunning the harness; these figures are a local
+reference point, not a release guarantee.
 
-Planned work includes Flutter integration. See the [root README](../../README.md)
-for the project overview.
+For VM allocation counts and retained instances, run
+`dart --observe=0 run benchmark/allocation_profile.dart`. On Dart 3.13.7
+Linux x86_64, 10,000 source create/dispose cycles allocated 10,000
+`AsyncSource` instances (1,920,000 bytes before release) and 10,000
+`RuntimeHandle` instances (1,120,000 bytes before release); after disposal and
+VM GC both classes reported zero retained instances. This profile includes
+JIT/runtime overhead in other classes and describes one VM/toolchain run, not a
+general leak guarantee.
+
+## Flutter integration
+
+Flutter bindings are available in the separate
+[`rill_flutter` package](../rill_flutter/README.md). They require Flutter
+`>=3.47.9` and use tracked Elements in the same Alien Signals graph. The
+integration has been verified on Flutter 3.47.9 on Linux; other Flutter SDKs
+and target platforms remain unverified.
