@@ -1,5 +1,5 @@
 ---
-name: rill-flutter
+name: rill-flutter-integration
 description: Use when integrating Rill state into Flutter widgets, tracking reactive reads, or adapting handles to ValueListenable.
 ---
 

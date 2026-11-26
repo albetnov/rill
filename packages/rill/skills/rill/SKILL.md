@@ -1,5 +1,5 @@
 ---
-name: rill
+name: rill-dart
 description: Use when integrating Rill async state in Dart, choosing primitives, consuming sources or actions, or grouping related state in resources. For implementing modifiers, optimistic reconciliation details, lifecycle leak investigations, or async testing strategy, read the matching reference in references/.
 ---
 
