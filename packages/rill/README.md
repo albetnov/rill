@@ -8,6 +8,9 @@ This package contains the pure Dart core: lazy Future and Stream sources,
 explicit async actions, typed resources, immutable state snapshots, and typed
 modifier and affect systems.
 It is currently unpublished (`publish_to: none`) and requires Dart `^3.13.7`.
+Alien Signals is constrained to `>=2.3.5 <2.3.6`; version 2.3.5 is the
+integration-tested release. Changes to this dependency run the package and
+Flutter integration regression suites in CI.
 For the repository overview, see the [root README](../../README.md).
 
 ## Add Rill locally

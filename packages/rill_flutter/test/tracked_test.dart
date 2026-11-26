@@ -207,6 +207,11 @@ void main() {
     row = true;
     await tester.pumpWidget(tree());
     expect(tester.takeException(), isNull);
+    value.set(2);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('layout-time signal notification schedules a legal rebuild', (

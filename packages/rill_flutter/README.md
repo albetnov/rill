@@ -3,10 +3,19 @@
 Flutter bindings for [`rill`](../rill/README.md). Async state remains in the
 same Alien Signals graph used by pure Dart consumers; Flutter Elements track
 synchronous reads during `build` and schedule normal framework rebuilds.
+The Alien Signals subscriber and Element hooks live behind private tracker and
+Element implementations. Reactive notifications never invoke `build` directly;
+Flutter schedules the next build. Dependencies are recollected on each build,
+kept during temporary Element deactivation, and released on unmount. A throwing
+build still restores the previous reactive tracking context.
 
 The package currently requires Dart `^3.13.7` and Flutter `>=3.47.9`. The
 widget suite has been run on Flutter 3.47.9 on Linux. Other Flutter SDK versions
 and target platforms have not been verified.
+
+Alien Signals is constrained to `>=2.3.5 <2.3.6`; only 2.3.5 has been tested.
+The integration regression suite runs in `flutter test` and CI runs it whenever
+the core or Flutter package changes, including dependency constraint updates.
 
 ```dart
 class ProfileView extends TrackedWidget {
