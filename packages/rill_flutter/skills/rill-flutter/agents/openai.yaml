@@ -1,0 +1,4 @@
+interface:
+  display_name: Rill Flutter
+  short_description: Connect Rill state to Flutter widgets
+  default_prompt: Use $rill-flutter to integrate this Flutter UI.

@@ -1,5 +1,11 @@
 # Rill
 
+## Agent skills
+
+| Skill | Purpose |
+| --- | --- |
+| [`rill`](skills/rill/SKILL.md) | Integrate Rill async state in Dart. |
+
 Rill is a signal-backed asynchronous state library for Dart. It re-exports
 [Alien Signals](https://pub.dev/packages/alien_signals) so asynchronous state,
 signals, computed values, and effects can share one reactive graph.

@@ -1,5 +1,11 @@
 # rill_flutter
 
+## Agent skills
+
+| Skill | Purpose |
+| --- | --- |
+| [`rill-flutter`](skills/rill-flutter/SKILL.md) | Integrate Rill state into Flutter. |
+
 Flutter bindings for [`rill`](../rill/README.md). Async state remains in the
 same Alien Signals graph used by pure Dart consumers; Flutter Elements track
 synchronous reads during `build` and schedule normal framework rebuilds.

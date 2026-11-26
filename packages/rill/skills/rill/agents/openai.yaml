@@ -1,0 +1,4 @@
+interface:
+  display_name: Rill
+  short_description: Build async state with Rill
+  default_prompt: Use $rill to implement this async state behavior.
