@@ -76,7 +76,7 @@ class TodoScreen extends TrackedWidget {
         ),
         ValueListenableBuilder(
           valueListenable: todoSource.asValueListenable(),
-          builder: (_, state, __) => Text('List has data: ${state.hasData}'),
+          builder: (_, state, _) => Text('List has data: ${state.hasData}'),
         ),
         const LocalStateCounter(),
       ],

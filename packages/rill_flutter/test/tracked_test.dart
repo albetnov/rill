@@ -281,7 +281,7 @@ void main() {
               parentBuilds++;
               return ListView.builder(
                 itemCount: 1,
-                itemBuilder: (_, __) => Text(deferred()),
+                itemBuilder: (_, _) => Text(deferred()),
               );
             },
           ),
