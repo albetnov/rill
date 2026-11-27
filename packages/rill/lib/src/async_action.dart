@@ -47,6 +47,33 @@ final class AsyncAction<I, O> {
   /// Reads a state snapshot without tracking or activating the runtime.
   AsyncState<O> peek() => _handle.peek();
 
+  /// The last successful output, without activating this action.
+  O? get data => peek().data;
+
+  /// The last captured error, without activating this action.
+  Object? get error => peek().error;
+
+  /// Whether an output has been published, including a nullable output.
+  bool get hasData => peek().hasData;
+
+  /// Whether an error has been captured.
+  bool get hasError => peek().hasError;
+
+  /// Whether this action is executing before its first output.
+  bool get isLoading => peek().isLoading;
+
+  /// Whether any invocation is queued or executing.
+  bool get isPending => peek().isPending;
+
+  /// Whether this action has no output, error, or pending invocation.
+  bool get isIdle => peek().isIdle;
+
+  /// Whether this action has an output and no captured error.
+  bool get isSuccess => peek().isSuccess;
+
+  /// Number of queued or executing logical invocations.
+  int get pendingCount => peek().pendingCount;
+
   /// Enqueues [input] and completes with this invocation's captured outcome.
   Future<RunOutcome<O>> run(I input) {
     _familyLifecycle?.checkCurrent();

@@ -26,6 +26,9 @@ final class AsyncState<T> {
   /// The last captured error.
   final Object? error;
 
+  /// Whether an error has been captured.
+  bool get hasError => error != null;
+
   /// The stack trace associated with [error].
   final StackTrace? stackTrace;
 
@@ -39,24 +42,28 @@ final class AsyncState<T> {
   final int pendingCount;
 
   /// Whether this state has no data, error, or active work.
-  bool get isIdle =>
-      !hasData && error == null && activity == AsyncActivity.idle;
+  bool get isIdle => !hasData && !hasError && !isPending;
 
   /// Whether this operation is executing before it has data.
-  bool get isLoading => activity == AsyncActivity.loading;
+  bool get isLoading =>
+      !hasData &&
+      (activity == AsyncActivity.loading || activity == AsyncActivity.pending);
 
   /// Whether this operation is refreshing while retaining data.
   bool get isRefreshing => activity == AsyncActivity.refreshing;
 
   /// Whether an action or source operation is pending.
   bool get isPending =>
-      pendingCount > 0 || activity == AsyncActivity.pending || isLoading;
+      pendingCount > 0 ||
+      activity == AsyncActivity.pending ||
+      isLoading ||
+      isRefreshing;
 
   /// Whether a value has been published, including a nullable value.
-  bool get isSuccess => hasData && error == null;
+  bool get isSuccess => hasData && !hasError;
 
   /// Whether an error has been captured.
-  bool get isError => error != null;
+  bool get isError => hasError;
 
   /// Returns a copy with selected fields replaced.
   AsyncState<T> copyWith({

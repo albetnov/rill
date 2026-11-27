@@ -107,6 +107,39 @@ final class AsyncSource<T> {
   /// Current state without tracking or activation.
   AsyncState<T> peek() => _handle.peek();
 
+  /// The last published value, without activating this source.
+  T? get data => peek().data;
+
+  /// The last captured error, without activating this source.
+  Object? get error => peek().error;
+
+  /// Whether a value has been published, including a nullable value.
+  bool get hasData => peek().hasData;
+
+  /// Whether an error has been captured.
+  bool get hasError => peek().hasError;
+
+  /// Whether this source is loading before its first value.
+  bool get isLoading => peek().isLoading;
+
+  /// Whether a source run is pending.
+  bool get isPending => peek().isPending;
+
+  /// Whether this source has no value, error, or pending run.
+  bool get isIdle => peek().isIdle;
+
+  /// Whether this source has a value and no captured error.
+  bool get isSuccess => peek().isSuccess;
+
+  /// Whether this source is refreshing an existing value.
+  bool get isRefreshing => peek().isRefreshing;
+
+  /// Whether the visible value contains an optimistic projection.
+  bool get isOptimistic => peek().isOptimistic;
+
+  /// Number of currently pending source runs (zero or one).
+  int get pendingCount => peek().pendingCount;
+
   /// Safe mutation capabilities for resource affects bound to this source.
   ///
   /// The returned coordinator is shared by every resource that uses this
@@ -269,6 +302,7 @@ final class AsyncSource<T> {
         activity: old.hasData
             ? AsyncActivity.refreshing
             : AsyncActivity.loading,
+        pendingCount: 1,
         clearError: true,
       ),
     );
@@ -308,6 +342,7 @@ final class AsyncSource<T> {
                 error: error,
                 stackTrace: stack,
                 activity: AsyncActivity.idle,
+                pendingCount: 0,
               ),
             );
             if (published) _failNext(error, stack);
@@ -333,6 +368,7 @@ final class AsyncSource<T> {
         activity: old.hasData
             ? AsyncActivity.refreshing
             : AsyncActivity.loading,
+        pendingCount: 1,
         clearError: true,
       ),
     );
@@ -366,6 +402,7 @@ final class AsyncSource<T> {
                   activity: state.hasData
                       ? AsyncActivity.idle
                       : AsyncActivity.loading,
+                  pendingCount: state.hasData ? 0 : 1,
                 ),
               );
               if (published) _failNext(error, stack);
@@ -374,7 +411,7 @@ final class AsyncSource<T> {
               final state = _base;
               final published = _publish(
                 generation,
-                state.copyWith(activity: AsyncActivity.idle),
+                state.copyWith(activity: AsyncActivity.idle, pendingCount: 0),
               );
               if (published) {
                 final completer = _nextCompleter;

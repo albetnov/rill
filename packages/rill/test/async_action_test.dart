@@ -4,6 +4,38 @@ import 'package:rill/rill.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('state getters are passive and report pending invocations', () async {
+    final gate = Completer<int>();
+    var calls = 0;
+    final save = action<void, int>((_) {
+      calls++;
+      return gate.future;
+    });
+
+    expect(save.data, isNull);
+    expect(save.error, isNull);
+    expect(save.hasData, isFalse);
+    expect(save.hasError, isFalse);
+    expect(save.isIdle, isTrue);
+    expect(save.isLoading, isFalse);
+    expect(save.isPending, isFalse);
+    expect(save.pendingCount, 0);
+    expect(calls, 0);
+
+    final resultFuture = save.run(null);
+    expect(save.isLoading, isTrue);
+    expect(save.isPending, isTrue);
+    expect(save.pendingCount, 1);
+    gate.complete(9);
+    expect(await resultFuture, isA<RunSuccess<int>>());
+    expect(save.data, 9);
+    expect(save.hasData, isTrue);
+    expect(save.isSuccess, isTrue);
+    expect(save.isPending, isFalse);
+    expect(save.pendingCount, 0);
+    save.dispose();
+  });
+
   test('declaration and state observation do not execute the operation', () {
     var calls = 0;
     final save = action<int, int>((input) => calls += input);

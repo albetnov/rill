@@ -42,7 +42,7 @@ class _ProfileViewState extends State<ProfileView> {
 }
 ```
 
-`TrackedWidget` tracks a stateless widget's synchronous build reads; `TrackedStatefulWidget` does the same for `State.build`. Flutter schedules rebuilds when dependencies change. Dependencies are recollected on each build and released on unmount. Loading, error, and retained data can coexist during refresh, so choose display precedence for the product; `hasData` distinguishes absent data from a successful null.
+`TrackedWidget` tracks a stateless widget's synchronous build reads; `TrackedStatefulWidget` does the same for `State.build`. Flutter schedules rebuilds when dependencies change. Dependencies are recollected on each build and released on unmount. Read state with `profile()` for reactive rendering; handle convenience getters are passive snapshots and do not subscribe the widget. See the `rill-dart` skill for the getter list and status semantics. Loading, error, and retained data can coexist during refresh, so choose display precedence for the product; `hasData` distinguishes absent data from a successful null.
 
 Use `TrackedBuilder(builder: (context) => ...)` for a small reactive part of an existing widget without refactoring the whole widget. Use `TrackedBuilder.child(child: ..., builder: (context, child) => ...)` to preserve a static child. A `TrackedWidget` subscribes its build boundary to every signal read synchronously during that build: any of those changes can schedule that boundary to rebuild. Choose a smaller builder or extract a tracked widget when only a small region needs updates; don't read unrelated signals at a broad boundary. Normal Flutter parent rebuilds can still rebuild children.
 

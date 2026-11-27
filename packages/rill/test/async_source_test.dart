@@ -4,6 +4,41 @@ import 'package:rill/rill.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('state getters are passive and report a pending Future run', () async {
+    final gate = Completer<int>();
+    var calls = 0;
+    final value = source(() {
+      calls++;
+      return gate.future;
+    });
+
+    expect(value.data, isNull);
+    expect(value.error, isNull);
+    expect(value.hasData, isFalse);
+    expect(value.hasError, isFalse);
+    expect(value.isIdle, isTrue);
+    expect(value.isLoading, isFalse);
+    expect(value.isPending, isFalse);
+    expect(value.pendingCount, 0);
+    expect(value.isRefreshing, isFalse);
+    expect(value.isOptimistic, isFalse);
+    expect(calls, 0);
+
+    final resultFuture = value.refresh();
+    expect(value.isLoading, isTrue);
+    expect(value.isPending, isTrue);
+    expect(value.pendingCount, 1);
+    expect(calls, 1);
+    gate.complete(7);
+    expect(await resultFuture, isA<RunSuccess<int>>());
+    expect(value.data, 7);
+    expect(value.hasData, isTrue);
+    expect(value.isSuccess, isTrue);
+    expect(value.isPending, isFalse);
+    expect(value.pendingCount, 0);
+    value.dispose();
+  });
+
   test('future source is lazy and one active run is shared', () async {
     var calls = 0;
     final gate = Completer<int>();
@@ -49,6 +84,9 @@ void main() {
     final stop = effect(() => value());
     await Future<void>.delayed(Duration.zero);
     expect(subscriptions, 1);
+    expect(value.pendingCount, 1);
+    expect(value.isLoading, isTrue);
+    expect(value.isPending, isTrue);
     controller.addError(StateError('temporary'));
     await Future<void>.delayed(Duration.zero);
     expect(value.peek().isError, isTrue);
@@ -56,6 +94,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(value.peek().data, 8);
     expect(value.peek().isError, isFalse);
+    expect(value.pendingCount, 0);
     stop();
     await Future<void>.delayed(Duration.zero);
     expect(controller.hasListener, isFalse);

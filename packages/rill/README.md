@@ -84,11 +84,19 @@ Future<void> main() async {
 `AsyncSource.call()` reads state reactively. Use `peek()` to read a snapshot
 without tracking or activation, `future` for a one-shot result, `refresh()` for
 an explicit run with a captured `RunOutcome`, and `invalidate()` to mark an
-observed source stale. `AsyncAction.run(input)` also returns a captured
+observed source stale. Sources and actions also expose passive `data`, `error`,
+`hasData`, `hasError`, `isLoading`, `isPending`, `isIdle`, `isSuccess`, and
+`pendingCount` getters. These read the current snapshot without tracking or
+activating the runtime. Sources additionally expose `isRefreshing` and
+`isOptimistic`. `pendingCount` is the number of queued or executing action
+invocations, and is zero or one for a pending source run. `isLoading` means work
+is pending before the first value; `isPending` also includes refreshes and
+actions with prior output. `AsyncAction.run(input)` returns a captured
 `RunOutcome`; failures are represented as `RunFailure`.
 
-`AsyncState<T>` exposes data, `hasData`, error, activity, optimistic status, and
-pending count. `hasData` distinguishes no value from a successful nullable
+`AsyncState<T>` exposes data, `hasData`, `hasError`, error, activity, optimistic
+status, pending count, and derived loading, pending, idle, refreshing, success,
+and error status. `hasData` distinguishes no value from a successful nullable
 `null`. `RunOutcome<T>` has success, failure, cancellation, and skipped cases.
 
 Families default to a 30-second idle TTL and a 64-entry dormant-entry bound;

@@ -24,7 +24,25 @@ void main() {
       expect(state.data, 4);
       expect(state.isRefreshing, isTrue);
       expect(state.isError, isTrue);
+      expect(state.hasError, isTrue);
       expect(state.stackTrace, same(stack));
+    });
+
+    test('loading and pending status includes first pending action work', () {
+      const actionPending = AsyncState<int>(
+        activity: AsyncActivity.pending,
+        pendingCount: 1,
+      );
+      const sourceRefreshing = AsyncState<int>(
+        data: 1,
+        hasData: true,
+        activity: AsyncActivity.refreshing,
+        pendingCount: 1,
+      );
+      expect(actionPending.isLoading, isTrue);
+      expect(actionPending.isPending, isTrue);
+      expect(sourceRefreshing.isLoading, isFalse);
+      expect(sourceRefreshing.isPending, isTrue);
     });
 
     test('copyWith can publish null and clear prior errors', () {
