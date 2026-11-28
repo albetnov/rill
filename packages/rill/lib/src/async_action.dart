@@ -78,22 +78,32 @@ final class AsyncAction<I, O> {
   Future<RunOutcome<O>> run(I input) {
     _familyLifecycle?.checkCurrent();
     final lease = _handle.retain();
-    final context = RunContext<I>(
-      id: ++_nextRunId,
-      input: input,
-      reason: RunReason.invocation,
-      kind: OperationKind.action,
-      requestedAt: DateTime.now(),
-      cancellation: CancellationScope(),
-    );
+    final id = ++_nextRunId;
+    final needsRunContext =
+        _bindings.isNotEmpty ||
+        _beginAffect != null ||
+        _concurrencyMode != ConcurrencyMode.sequential;
+    final context = needsRunContext
+        ? RunContext<I>(
+            id: id,
+            input: input,
+            reason: RunReason.invocation,
+            kind: OperationKind.action,
+            requestedAt: DateTime.now(),
+            cancellation: CancellationScope(),
+          )
+        : null;
     final invocation = _Invocation<I, O>(
       input,
       lease,
       _handle.generation,
+      id,
       context,
     );
-    for (final binding in _bindings) {
-      _ignoreHook(() => binding.onRequested(context));
+    if (context != null) {
+      for (final binding in _bindings) {
+        _ignoreHook(() => binding.onRequested(context));
+      }
     }
     if (_concurrencyMode == ConcurrencyMode.droppable &&
         (_running.isNotEmpty || _queue.isNotEmpty)) {
@@ -103,10 +113,10 @@ final class AsyncAction<I, O> {
     if (_concurrencyMode == ConcurrencyMode.restartable) {
       cancelQueued('superseded');
       for (final active in _running) {
-        active.context.cancellation.cancel('superseded');
+        active.context?.cancellation.cancel('superseded');
       }
     }
-    _latestAdmittedId = invocation.context.id;
+    _latestAdmittedId = invocation.id;
     _queue.addLast(invocation);
     _pendingCount++;
     _publishPending();
@@ -119,7 +129,7 @@ final class AsyncAction<I, O> {
     final cancelled = _queue.length;
     while (_queue.isNotEmpty) {
       final invocation = _queue.removeFirst();
-      invocation.context.cancellation.cancel(reason);
+      invocation.context?.cancellation.cancel(reason);
       invocation.lease.release();
       _pendingCount--;
       invocation.completer.complete(RunCancelled<O>(reason));
@@ -197,14 +207,16 @@ final class AsyncAction<I, O> {
     var outcome = await (_bindings.isEmpty && _beginAffect == null
         ? _runUnmodified(invocation)
         : _runModifiers(invocation));
-    if (invocation.context.cancellation.isCancelled &&
+    final context = invocation.context;
+    if (context != null &&
+        context.cancellation.isCancelled &&
         outcome is! RunFailure<O>) {
-      outcome = RunCancelled<O>(invocation.context.cancellation.reason);
+      outcome = RunCancelled<O>(context.cancellation.reason);
     }
     _pendingCount--;
     _running.remove(invocation);
     if (generation == _handle.generation &&
-        invocation.context.id == _latestAdmittedId) {
+        invocation.id == _latestAdmittedId) {
       _publishOutcome(generation, outcome);
     }
     invocation.completer.complete(outcome);
@@ -212,12 +224,13 @@ final class AsyncAction<I, O> {
   }
 
   Future<RunOutcome<O>> _runModifiers(_Invocation<I, O> invocation) async {
+    final context = invocation.context!;
     final releases = <void Function()>[];
     RunOutcome<O> outcome = RunSkipped<O>();
     _AffectRun<O>? affectRun;
     try {
       for (final binding in _bindings) {
-        final admission = await binding.admit(invocation.context);
+        final admission = await binding.admit(context);
         switch (admission) {
           case AdmissionAllowed(:final release):
             if (release != null) releases.add(release);
@@ -226,24 +239,24 @@ final class AsyncAction<I, O> {
             return outcome;
         }
       }
-      if (invocation.context.cancellation.isCancelled) {
-        outcome = RunCancelled<O>(invocation.context.cancellation.reason);
+      if (context.cancellation.isCancelled) {
+        outcome = RunCancelled<O>(context.cancellation.reason);
         return outcome;
       }
       final beginAffect = _beginAffect;
       if (beginAffect != null) {
-        affectRun = await beginAffect(invocation.context, invocation.input);
+        affectRun = await beginAffect(context, invocation.input);
       }
-      if (invocation.context.cancellation.isCancelled) {
-        outcome = RunCancelled<O>(invocation.context.cancellation.reason);
+      if (context.cancellation.isCancelled) {
+        outcome = RunCancelled<O>(context.cancellation.reason);
         return outcome;
       }
       for (final binding in _bindings) {
-        _ignoreHook(() => binding.onStart(invocation.context));
+        _ignoreHook(() => binding.onStart(context));
       }
       final execution = ExecutionContext<I>(
-        invocation.context,
-        invocation.context.cancellation,
+        context,
+        context.cancellation,
         onTimeout: affectRun?.onTimeout,
       );
       Future<O> next(ExecutionContext<I> context, int index) {
@@ -256,12 +269,12 @@ final class AsyncAction<I, O> {
       }
 
       outcome = RunSuccess<O>(await next(execution, 0));
-      if (invocation.context.cancellation.isCancelled) {
-        outcome = RunCancelled<O>(invocation.context.cancellation.reason);
+      if (context.cancellation.isCancelled) {
+        outcome = RunCancelled<O>(context.cancellation.reason);
       }
     } catch (error, stackTrace) {
-      outcome = invocation.context.cancellation.isCancelled
-          ? RunCancelled<O>(invocation.context.cancellation.reason)
+      outcome = context.cancellation.isCancelled
+          ? RunCancelled<O>(context.cancellation.reason)
           : RunFailure<O>(error, stackTrace);
     } finally {
       if (affectRun != null) {
@@ -289,17 +302,18 @@ final class AsyncAction<I, O> {
   }
 
   Future<RunOutcome<O>> _runUnmodified(_Invocation<I, O> invocation) async {
-    if (invocation.context.cancellation.isCancelled) {
-      return RunCancelled<O>(invocation.context.cancellation.reason);
+    final context = invocation.context;
+    if (context != null && context.cancellation.isCancelled) {
+      return RunCancelled<O>(context.cancellation.reason);
     }
     try {
       final value = await _executeValue(invocation.input);
-      return invocation.context.cancellation.isCancelled
-          ? RunCancelled<O>(invocation.context.cancellation.reason)
+      return context != null && context.cancellation.isCancelled
+          ? RunCancelled<O>(context.cancellation.reason)
           : RunSuccess<O>(value);
     } catch (error, stackTrace) {
-      return invocation.context.cancellation.isCancelled
-          ? RunCancelled<O>(invocation.context.cancellation.reason)
+      return context != null && context.cancellation.isCancelled
+          ? RunCancelled<O>(context.cancellation.reason)
           : RunFailure<O>(error, stackTrace);
     }
   }
@@ -413,12 +427,13 @@ ActionDiagnostics actionDiagnostics<I, O>(AsyncAction<I, O> action) {
 }
 
 final class _Invocation<I, O> {
-  _Invocation(this.input, this.lease, this.generation, this.context);
+  _Invocation(this.input, this.lease, this.generation, this.id, this.context);
 
   final I input;
   final RuntimeLease lease;
   final int generation;
-  final RunContext<I> context;
+  final int id;
+  final RunContext<I>? context;
   final Completer<RunOutcome<O>> completer = Completer<RunOutcome<O>>();
 }
 
