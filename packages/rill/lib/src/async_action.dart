@@ -122,11 +122,31 @@ final class AsyncAction<I, O> {
       }
     }
     _latestAdmittedId = invocation.id;
-    _queue.addLast(invocation);
     _pendingCount++;
     _publishPending();
-    unawaited(_drain());
+    if (_canDispatchDirectly && !_draining && _queue.isEmpty) {
+      _draining = true;
+      unawaited(_executeDirectly(invocation));
+    } else {
+      _queue.addLast(invocation);
+      unawaited(_drain());
+    }
     return invocation.completer.future;
+  }
+
+  bool get _canDispatchDirectly =>
+      _concurrencyMode == ConcurrencyMode.sequential &&
+      _bindings.isEmpty &&
+      _beginAffect == null &&
+      _retainUnchangedAffectSource == null;
+
+  Future<void> _executeDirectly(_Invocation<I, O> invocation) async {
+    try {
+      await _executeInvocation(invocation);
+    } finally {
+      _draining = false;
+      if (_queue.isNotEmpty) unawaited(_drain());
+    }
   }
 
   /// Cancels queued invocations. An operation already executing is unaffected.
