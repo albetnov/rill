@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:clock/clock.dart' show clock;
+
 /// Shared lifecycle for the runtimes created for one family key.
 ///
 /// This type is internal to the package. A lifecycle becomes terminal when its
@@ -84,6 +86,10 @@ final class FamilyRegistry<K, V> {
   final Duration idleTtl;
   final LinkedHashMap<K, _FamilyEntry<V>> _entries =
       LinkedHashMap<K, _FamilyEntry<V>>();
+  final Stopwatch _clock = clock.stopwatch()..start();
+  Timer? _evictionTimer;
+  int? _scheduledDeadline;
+  bool _processingExpiry = false;
   bool _isDisposed = false;
 
   int get length => _entries.length;
@@ -104,12 +110,8 @@ final class FamilyRegistry<K, V> {
     if (_isDisposed) throw StateError('This family has been disposed.');
     final existing = _entries.remove(key);
     if (existing != null) {
-      existing.timer?.cancel();
       _entries[key] = existing;
-      if (!existing.lifecycle.isTerminal &&
-          !existing.lifecycleHasActiveRuntime) {
-        _scheduleEviction(key, existing);
-      }
+      _refreshExpiry(key, existing);
       return existing.value;
     }
 
@@ -118,26 +120,35 @@ final class FamilyRegistry<K, V> {
     final lifecycle = FamilyLifecycle(() {
       if (identical(_entries[key], entry) &&
           entry.lifecycleHasActiveRuntime == false) {
-        _scheduleEviction(key, entry);
+        _refreshExpiry(key, entry);
+      } else {
+        _clearExpiry(entry);
       }
     });
     entry = _FamilyEntry<V>(create(key, lifecycle), lifecycle);
     _entries[key] = entry;
-    _scheduleEviction(key, entry);
+    _refreshExpiry(key, entry);
     return entry.value;
   }
 
   bool evict(K key) {
     final entry = _entries.remove(key);
     if (entry == null) return false;
-    entry.timer?.cancel();
+    final deadline = entry.expiresAtMicros;
+    entry.expiresAtMicros = null;
     entry.lifecycle.evict();
+    if (deadline != null && deadline == _scheduledDeadline) {
+      _scheduleEarliestExpiry();
+    }
     return true;
   }
 
   void dispose() {
     if (_isDisposed) return;
     _isDisposed = true;
+    _evictionTimer?.cancel();
+    _evictionTimer = null;
+    _scheduledDeadline = null;
     for (final key in _entries.keys.toList(growable: false)) {
       evict(key);
     }
@@ -156,19 +167,80 @@ final class FamilyRegistry<K, V> {
     // the dormant-entry bound. They become eligible as soon as they go idle.
   }
 
-  void _scheduleEviction(K key, _FamilyEntry<V> entry) {
-    entry.timer?.cancel();
+  void _refreshExpiry(K key, _FamilyEntry<V> entry) {
     if (entry.lifecycleHasActiveRuntime ||
         entry.lifecycle.isTerminal ||
         _isDisposed) {
+      _clearExpiry(entry);
       return;
     }
-    entry.timer = Timer(idleTtl, () {
-      if (identical(_entries[key], entry) && !entry.lifecycleHasActiveRuntime) {
-        _entries.remove(key);
-        entry.lifecycle.evict();
+    final deadline = _clock.elapsedMicroseconds + idleTtl.inMicroseconds;
+    entry.expiresAtMicros = deadline;
+    final scheduled = _scheduledDeadline;
+    if (scheduled == null || deadline < scheduled) {
+      _scheduleExpiryAt(deadline);
+    }
+  }
+
+  void _clearExpiry(_FamilyEntry<V> entry) {
+    final deadline = entry.expiresAtMicros;
+    entry.expiresAtMicros = null;
+    if (deadline != null && deadline == _scheduledDeadline) {
+      _scheduleEarliestExpiry();
+    }
+  }
+
+  void _scheduleExpiryAt(int deadline) {
+    _evictionTimer?.cancel();
+    _scheduledDeadline = deadline;
+    final remaining = deadline - _clock.elapsedMicroseconds;
+    _evictionTimer = Timer(
+      Duration(microseconds: remaining > 0 ? remaining : 0),
+      _expireDueEntries,
+    );
+  }
+
+  void _expireDueEntries() {
+    _evictionTimer = null;
+    _scheduledDeadline = null;
+    if (_isDisposed) return;
+
+    final now = _clock.elapsedMicroseconds;
+    _processingExpiry = true;
+    try {
+      final expired = <K>[];
+      for (final entry in _entries.entries) {
+        final deadline = entry.value.expiresAtMicros;
+        if (deadline != null && deadline <= now) expired.add(entry.key);
       }
-    });
+      for (final key in expired) {
+        final entry = _entries.remove(key);
+        if (entry == null) continue;
+        entry.expiresAtMicros = null;
+        if (!entry.lifecycleHasActiveRuntime) entry.lifecycle.evict();
+      }
+    } finally {
+      _processingExpiry = false;
+    }
+    _scheduleEarliestExpiry();
+  }
+
+  void _scheduleEarliestExpiry() {
+    if (_isDisposed || _processingExpiry) return;
+    int? earliest;
+    for (final entry in _entries.values) {
+      final deadline = entry.expiresAtMicros;
+      if (deadline != null && (earliest == null || deadline < earliest)) {
+        earliest = deadline;
+      }
+    }
+    if (earliest == null) {
+      _evictionTimer?.cancel();
+      _evictionTimer = null;
+      _scheduledDeadline = null;
+    } else {
+      _scheduleExpiryAt(earliest);
+    }
   }
 }
 
@@ -177,7 +249,7 @@ final class _FamilyEntry<V> {
 
   final V value;
   final FamilyLifecycle lifecycle;
-  Timer? timer;
+  int? expiresAtMicros;
 
   bool get lifecycleHasActiveRuntime => lifecycle.hasActiveRuntime;
 }

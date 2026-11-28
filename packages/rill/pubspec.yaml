@@ -6,6 +6,7 @@ environment:
   sdk: ^3.13.7
 dependencies:
   alien_signals: ^2.5.0
+  clock: ^1.1.3
 dev_dependencies:
   fake_async: ^1.3.3
   lints: ^6.0.0
