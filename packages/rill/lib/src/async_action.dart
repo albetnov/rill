@@ -194,7 +194,31 @@ final class AsyncAction<I, O> {
     }
   }
 
-  Future<void> _executeInvocation(_Invocation<I, O> invocation) async {
+  Future<void> _executeInvocation(_Invocation<I, O> invocation) {
+    final context = invocation.context;
+    return context == null
+        ? _executeWithoutContext(invocation)
+        : _executeWithContext(invocation, context);
+  }
+
+  Future<void> _executeWithoutContext(_Invocation<I, O> invocation) async {
+    _running.add(invocation);
+    final generation = invocation.generation;
+    _handle.publishIfCurrent(
+      generation,
+      AsyncState<O>(
+        activity: AsyncActivity.loading,
+        pendingCount: _pendingCount,
+      ),
+    );
+    final outcome = await _runWithoutContext(invocation);
+    _completeInvocation(invocation, generation, outcome);
+  }
+
+  Future<void> _executeWithContext(
+    _Invocation<I, O> invocation,
+    RunContext<I> context,
+  ) async {
     _running.add(invocation);
     final generation = invocation.generation;
     _handle.publishIfCurrent(
@@ -205,14 +229,19 @@ final class AsyncAction<I, O> {
       ),
     );
     var outcome = await (_bindings.isEmpty && _beginAffect == null
-        ? _runUnmodified(invocation)
-        : _runModifiers(invocation));
-    final context = invocation.context;
-    if (context != null &&
-        context.cancellation.isCancelled &&
-        outcome is! RunFailure<O>) {
+        ? _runUnmodified(invocation, context)
+        : _runModifiers(invocation, context));
+    if (context.cancellation.isCancelled && outcome is! RunFailure<O>) {
       outcome = RunCancelled<O>(context.cancellation.reason);
     }
+    _completeInvocation(invocation, generation, outcome);
+  }
+
+  void _completeInvocation(
+    _Invocation<I, O> invocation,
+    int generation,
+    RunOutcome<O> outcome,
+  ) {
     _pendingCount--;
     _running.remove(invocation);
     if (generation == _handle.generation &&
@@ -223,8 +252,10 @@ final class AsyncAction<I, O> {
     invocation.lease.release();
   }
 
-  Future<RunOutcome<O>> _runModifiers(_Invocation<I, O> invocation) async {
-    final context = invocation.context!;
+  Future<RunOutcome<O>> _runModifiers(
+    _Invocation<I, O> invocation,
+    RunContext<I> context,
+  ) async {
     final releases = <void Function()>[];
     RunOutcome<O> outcome = RunSkipped<O>();
     _AffectRun<O>? affectRun;
@@ -301,18 +332,28 @@ final class AsyncAction<I, O> {
     return outcome;
   }
 
-  Future<RunOutcome<O>> _runUnmodified(_Invocation<I, O> invocation) async {
-    final context = invocation.context;
-    if (context != null && context.cancellation.isCancelled) {
+  Future<RunOutcome<O>> _runWithoutContext(_Invocation<I, O> invocation) async {
+    try {
+      return RunSuccess<O>(await _executeValue(invocation.input));
+    } catch (error, stackTrace) {
+      return RunFailure<O>(error, stackTrace);
+    }
+  }
+
+  Future<RunOutcome<O>> _runUnmodified(
+    _Invocation<I, O> invocation,
+    RunContext<I> context,
+  ) async {
+    if (context.cancellation.isCancelled) {
       return RunCancelled<O>(context.cancellation.reason);
     }
     try {
       final value = await _executeValue(invocation.input);
-      return context != null && context.cancellation.isCancelled
+      return context.cancellation.isCancelled
           ? RunCancelled<O>(context.cancellation.reason)
           : RunSuccess<O>(value);
     } catch (error, stackTrace) {
-      return context != null && context.cancellation.isCancelled
+      return context.cancellation.isCancelled
           ? RunCancelled<O>(context.cancellation.reason)
           : RunFailure<O>(error, stackTrace);
     }
