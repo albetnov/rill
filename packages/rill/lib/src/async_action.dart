@@ -286,16 +286,14 @@ final class AsyncAction<I, O> {
     return outcome;
   }
 
-  Future<O> _executeValue(I input) async {
-    late final FutureOr<O> result;
+  Future<O> _executeValue(I input) => Future<O>.sync(() {
     final previous = setActiveSub(null);
     try {
-      result = _operation(input);
+      return _operation(input);
     } finally {
       setActiveSub(previous);
     }
-    return await result;
-  }
+  });
 
   void _bind() {
     if (_bindings.isNotEmpty || _modifiers.isEmpty) return;

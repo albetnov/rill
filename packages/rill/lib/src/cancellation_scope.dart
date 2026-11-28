@@ -3,13 +3,13 @@ import 'dart:async';
 /// A cooperative cancellation scope with parent-to-child propagation.
 final class CancellationScope {
   CancellationScope([CancellationScope? parent]) : _parent = parent {
-    parent?._children.add(this);
+    if (parent != null) (parent._children ??= <CancellationScope>{}).add(this);
     if (parent?.isCancelled ?? false) cancel(parent!.reason);
   }
 
   final CancellationScope? _parent;
-  final Set<CancellationScope> _children = {};
-  final Set<void Function(Object?)> _listeners = {};
+  Set<CancellationScope>? _children;
+  Set<void Function(Object?)>? _listeners;
   bool _isCancelled = false;
   Object? _reason;
 
@@ -56,8 +56,8 @@ final class CancellationScope {
       listener(reason);
       return () {};
     }
-    _listeners.add(listener);
-    return () => _listeners.remove(listener);
+    (_listeners ??= <void Function(Object?)>{}).add(listener);
+    return () => _listeners?.remove(listener);
   }
 
   /// Requests cancellation and notifies children and listeners once.
@@ -65,14 +65,16 @@ final class CancellationScope {
     if (_isCancelled) return;
     _isCancelled = true;
     _reason = reason;
-    for (final child in List<CancellationScope>.of(_children)) {
+    for (final child in List<CancellationScope>.of(_children ?? const {})) {
       child.cancel(reason);
     }
-    for (final listener in List<void Function(Object?)>.of(_listeners)) {
+    for (final listener in List<void Function(Object?)>.of(
+      _listeners ?? const {},
+    )) {
       listener(reason);
     }
-    _listeners.clear();
-    _parent?._children.remove(this);
-    _children.clear();
+    _listeners?.clear();
+    _parent?._children?.remove(this);
+    _children?.clear();
   }
 }

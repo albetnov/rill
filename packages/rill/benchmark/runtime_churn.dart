@@ -27,6 +27,16 @@ void main() {
     }
     family.dispose();
   });
+  final familyColdLookup = _measure(
+    'Rill: family lookup without tracked read (equal key)',
+    () {
+      final family = source.family<int, int>((key) => key);
+      for (var i = 0; i < iterations; i++) {
+        family(i % 1);
+      }
+      family.dispose();
+    },
+  );
 
   print('Dart ${Platform.version}');
   print('Iterations per round: $iterations; rounds: $rounds');
@@ -37,10 +47,14 @@ void main() {
   print(
     'Family lookup + read ns/op: ${_nsPerOperation(familyLookup).toStringAsFixed(1)}',
   );
+  print(
+    'Family lookup only ns/op: ${_nsPerOperation(familyColdLookup).toStringAsFixed(1)}',
+  );
   print('Raw elapsed microseconds:');
   print('  baseline: $baseline');
   print('  source churn: $sourceChurn');
   print('  family lookup: $familyLookup');
+  print('  family lookup only: $familyColdLookup');
 }
 
 List<int> _measure(String name, void Function() operation) {
