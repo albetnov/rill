@@ -19,6 +19,8 @@ final class AsyncAction<I, O> {
     this._operation,
     this._modifiers, {
     this._beginAffect,
+    this._retainUnchangedAffectSource,
+    this._onUnchangedAffectTimeout,
     this._familyLifecycle,
   });
 
@@ -27,6 +29,9 @@ final class AsyncAction<I, O> {
   final List<Modifier<I, O>> _modifiers;
   final FutureOr<_AffectRun<O>> Function(RunContext<I> run, I input)?
   _beginAffect;
+  final RuntimeLease Function()? _retainUnchangedAffectSource;
+  final FutureOr<void> Function(Future<void> lateSettlement)?
+  _onUnchangedAffectTimeout;
   FamilyLifecycle? _familyLifecycle;
   final Queue<_Invocation<I, O>> _queue = Queue<_Invocation<I, O>>();
   final Set<_Invocation<I, O>> _running = <_Invocation<I, O>>{};
@@ -228,9 +233,12 @@ final class AsyncAction<I, O> {
         pendingCount: _pendingCount,
       ),
     );
-    var outcome = await (_bindings.isEmpty && _beginAffect == null
-        ? _runUnmodified(invocation, context)
-        : _runModifiers(invocation, context));
+    var outcome =
+        await (_bindings.isEmpty &&
+                _beginAffect == null &&
+                _retainUnchangedAffectSource == null
+            ? _runUnmodified(invocation, context)
+            : _runModifiers(invocation, context));
     if (context.cancellation.isCancelled && outcome is! RunFailure<O>) {
       outcome = RunCancelled<O>(context.cancellation.reason);
     }
@@ -259,6 +267,7 @@ final class AsyncAction<I, O> {
     final releases = <void Function()>[];
     RunOutcome<O> outcome = RunSkipped<O>();
     _AffectRun<O>? affectRun;
+    RuntimeLease? unchangedAffectLease;
     try {
       for (final binding in _bindings) {
         final admission = await binding.admit(context);
@@ -277,6 +286,8 @@ final class AsyncAction<I, O> {
       final beginAffect = _beginAffect;
       if (beginAffect != null) {
         affectRun = await beginAffect(context, invocation.input);
+      } else {
+        unchangedAffectLease = _retainUnchangedAffectSource?.call();
       }
       if (context.cancellation.isCancelled) {
         outcome = RunCancelled<O>(context.cancellation.reason);
@@ -288,7 +299,7 @@ final class AsyncAction<I, O> {
       final execution = ExecutionContext<I>(
         context,
         context.cancellation,
-        onTimeout: affectRun?.onTimeout,
+        onTimeout: affectRun?.onTimeout ?? _onUnchangedAffectTimeout,
       );
       Future<O> next(ExecutionContext<I> context, int index) {
         if (index == _bindings.length) return _executeValue(invocation.input);
@@ -322,6 +333,7 @@ final class AsyncAction<I, O> {
           Zone.current.handleUncaughtError(error, stackTrace);
         }
       }
+      unchangedAffectLease?.release();
       for (final binding in _bindings.reversed) {
         _ignoreHook(() => binding.onSettled(outcome));
       }
@@ -333,10 +345,14 @@ final class AsyncAction<I, O> {
   }
 
   Future<RunOutcome<O>> _runWithoutContext(_Invocation<I, O> invocation) async {
+    RuntimeLease? unchangedAffectLease;
     try {
+      unchangedAffectLease = _retainUnchangedAffectSource?.call();
       return RunSuccess<O>(await _executeValue(invocation.input));
     } catch (error, stackTrace) {
       return RunFailure<O>(error, stackTrace);
+    } finally {
+      unchangedAffectLease?.release();
     }
   }
 
@@ -513,6 +529,7 @@ final class ActionBinder<T> {
     List<Modifier<I, O>>? modifiers,
   }) {
     final source = _source.affectSource;
+    final unchangedAffect = isUnchangedAffect<T, I, O>(affect);
     late final AsyncAction<I, O> result;
     result = AsyncAction<I, O>._(
       RuntimeHandle<O>(
@@ -530,75 +547,74 @@ final class ActionBinder<T> {
       ),
       operation,
       List.unmodifiable(modifiers ?? <Modifier<I, O>>[]),
-      beginAffect: (run, input) async {
-        final lease = source.retain();
-        if (isUnchangedAffect<T, I, O>(affect)) {
-          return _AffectRun<O>(
-            onTimeout: (lateSettlement) {
+      beginAffect: unchangedAffect
+          ? null
+          : (run, input) async {
+              final lease = source.retain();
+              try {
+                final context = _BoundAffectContext<T, I, O>(run, source);
+                final transaction = await source.coordinate(
+                  () => affect.begin(context, input),
+                );
+                return _AffectRun<O>(
+                  onTimeout: (lateSettlement) {
+                    if (_familyLifecycle?.isTerminal == true) {
+                      return Future<void>.value();
+                    }
+                    return source.coordinate<void>(() {
+                      transaction.onUncertain(
+                        TimeoutException('Operation timed out'),
+                      );
+                      source.revalidateAfter(lateSettlement);
+                    });
+                  },
+                  settle: (outcome) {
+                    if (_familyLifecycle?.isTerminal == true) {
+                      return Future<void>.value();
+                    }
+                    return source.coordinate<void>(
+                      () => switch (outcome) {
+                        RunSuccess<O>(:final value) => transaction.onSuccess(
+                          value,
+                        ),
+                        RunFailure<O>(:final error, :final stackTrace) =>
+                          transaction.onFailure(error, stackTrace),
+                        RunCancelled<O>(:final reason) ||
+                        RunSkipped<O>(
+                          :final reason,
+                        ) => transaction.onCancelled(reason),
+                      },
+                    );
+                  },
+                  disposeTransaction: () {
+                    if (_familyLifecycle?.isTerminal == true) {
+                      return transaction.onDispose();
+                    }
+                    return source.coordinate<void>(transaction.onDispose);
+                  },
+                  release: lease.release,
+                  recover: () {
+                    if (_familyLifecycle?.isTerminal != true) {
+                      source.revalidate();
+                    }
+                  },
+                );
+              } catch (_) {
+                lease.release();
+                rethrow;
+              }
+            },
+      retainUnchangedAffectSource: unchangedAffect ? source.retain : null,
+      onUnchangedAffectTimeout: unchangedAffect
+          ? (lateSettlement) {
               if (_familyLifecycle?.isTerminal == true) {
                 return Future<void>.value();
               }
               return source.coordinate<void>(
                 () => source.revalidateAfter(lateSettlement),
               );
-            },
-            settle: (_) {},
-            disposeTransaction: () {},
-            release: lease.release,
-            recover: () {
-              if (_familyLifecycle?.isTerminal != true) source.revalidate();
-            },
-          );
-        }
-        try {
-          final context = _BoundAffectContext<T, I, O>(run, source);
-          final transaction = await source.coordinate(
-            () => affect.begin(context, input),
-          );
-          return _AffectRun<O>(
-            onTimeout: (lateSettlement) {
-              if (_familyLifecycle?.isTerminal == true) {
-                return Future<void>.value();
-              }
-              return source.coordinate<void>(() {
-                transaction.onUncertain(
-                  TimeoutException('Operation timed out'),
-                );
-                source.revalidateAfter(lateSettlement);
-              });
-            },
-            settle: (outcome) {
-              if (_familyLifecycle?.isTerminal == true) {
-                return Future<void>.value();
-              }
-              return source.coordinate<void>(
-                () => switch (outcome) {
-                  RunSuccess<O>(:final value) => transaction.onSuccess(value),
-                  RunFailure<O>(:final error, :final stackTrace) =>
-                    transaction.onFailure(error, stackTrace),
-                  RunCancelled<O>(:final reason) ||
-                  RunSkipped<O>(
-                    :final reason,
-                  ) => transaction.onCancelled(reason),
-                },
-              );
-            },
-            disposeTransaction: () {
-              if (_familyLifecycle?.isTerminal == true) {
-                return transaction.onDispose();
-              }
-              return source.coordinate<void>(transaction.onDispose);
-            },
-            release: lease.release,
-            recover: () {
-              if (_familyLifecycle?.isTerminal != true) source.revalidate();
-            },
-          );
-        } catch (_) {
-          lease.release();
-          rethrow;
-        }
-      },
+            }
+          : null,
       familyLifecycle: _familyLifecycle,
     );
     _familyLifecycle?.register(result.dispose);

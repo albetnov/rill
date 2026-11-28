@@ -295,6 +295,75 @@ void main() {
       });
     });
 
+    test('unchanged resource actions retain the source until settlement', () {
+      fakeAsync((clock) {
+        final gate = Completer<int>();
+        final base = source<int>(() => 1);
+        final group = resource(
+          source: base,
+          actions: (bind) => (
+            save: bind<void, int>(
+              (_) => gate.future,
+              affect: unchanged<int, void, int>(),
+            ),
+          ),
+        );
+
+        final pending = group.actions.save.run(null);
+        clock.flushMicrotasks();
+        expect((inspect(base) as SourceDiagnostics).retentionLeaseCount, 1);
+
+        gate.complete(2);
+        clock.flushMicrotasks();
+        expect((inspect(base) as SourceDiagnostics).retentionLeaseCount, 0);
+        pending.ignore();
+        group.actions.save.dispose();
+        base.dispose();
+      });
+    });
+
+    test('unchanged resource timeout revalidates after late settlement', () {
+      fakeAsync((clock) {
+        var loads = 0;
+        final gate = Completer<int>();
+        final base = source<int>(() => ++loads);
+        final group = resource(
+          source: base,
+          actions: (bind) => (
+            save: bind<void, int>(
+              (_) => gate.future,
+              affect: unchanged<int, void, int>(),
+              modifiers: <Modifier<void, int>>[
+                withTimeout<void, int>(const Duration(milliseconds: 5)),
+              ],
+            ),
+          ),
+        );
+        final stop = effect(() => base());
+        clock.flushMicrotasks();
+        expect(loads, 1);
+
+        final pending = group.actions.save.run(null);
+        pending.ignore();
+        clock.flushMicrotasks();
+        expect((inspect(base) as SourceDiagnostics).retentionLeaseCount, 1);
+
+        clock.elapse(const Duration(milliseconds: 5));
+        clock.flushMicrotasks();
+        expect(loads, 2);
+        expect((inspect(base) as SourceDiagnostics).retentionLeaseCount, 0);
+
+        gate.complete(2);
+        clock.flushMicrotasks();
+        expect(loads, 3);
+
+        stop();
+        clock.flushMicrotasks();
+        group.actions.save.dispose();
+        base.dispose();
+      });
+    });
+
     test('disposed and evicted handles remain inspectable', () {
       final value = source<int>(() => 1);
       value.dispose();
