@@ -310,20 +310,25 @@ final class AsyncSource<T> {
     final preparedKey = prepared?.key;
     final execute = prepared?.execute ?? _loader;
     final firstAttempt = prepared == null ? Future<T>.sync(execute) : null;
-    // The middleware may defer awaiting this first attempt while admission
-    // hooks run, so attach an error observer before that asynchronous gap.
-    if (firstAttempt != null) {
-      unawaited(
-        firstAttempt.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    final Future<T> run;
+    if (_bindings.isEmpty) {
+      run = firstAttempt ?? Future<T>.sync(execute);
+    } else {
+      // Middleware may defer awaiting the first attempt while admission hooks
+      // run, so observe errors before that asynchronous gap.
+      if (firstAttempt != null) {
+        unawaited(
+          firstAttempt.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+        );
+      }
+      run = _executeFuture(
+        generation,
+        firstAttempt,
+        execute,
+        reason,
+        preparedKey,
       );
     }
-    final run = _executeFuture(
-      generation,
-      firstAttempt,
-      execute,
-      reason,
-      preparedKey,
-    );
     _futureRun = run;
     run
         .then<void>(
