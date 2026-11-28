@@ -98,6 +98,13 @@ Affect<T, I, O> revalidate<T, I, O>() => _RevalidateAffect<T, I, O>();
 /// Leaves the primary source unchanged after a successful action.
 Affect<T, I, O> unchanged<T, I, O>() => _UnchangedAffect<T, I, O>();
 
+/// Whether [affect] is the built-in source-neutral affect.
+///
+/// This implementation detail lets the action runtime omit transaction
+/// coordination for [unchanged] without exposing its concrete type.
+bool isUnchangedAffect<T, I, O>(Affect<T, I, O> affect) =>
+    affect is _UnchangedAffect<T, I, O>;
+
 /// Reconciles a successful result into the primary source's current value.
 Affect<T, I, O> reconcile<T, I, O>(T Function(T current, O result) update) =>
     _ReconcileAffect<T, I, O>(update);

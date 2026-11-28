@@ -476,6 +476,24 @@ final class ActionBinder<T> {
       List.unmodifiable(modifiers ?? <Modifier<I, O>>[]),
       beginAffect: (run, input) async {
         final lease = source.retain();
+        if (isUnchangedAffect<T, I, O>(affect)) {
+          return _AffectRun<O>(
+            onTimeout: (lateSettlement) {
+              if (_familyLifecycle?.isTerminal == true) {
+                return Future<void>.value();
+              }
+              return source.coordinate<void>(
+                () => source.revalidateAfter(lateSettlement),
+              );
+            },
+            settle: (_) {},
+            disposeTransaction: () {},
+            release: lease.release,
+            recover: () {
+              if (_familyLifecycle?.isTerminal != true) source.revalidate();
+            },
+          );
+        }
         try {
           final context = _BoundAffectContext<T, I, O>(run, source);
           final transaction = await source.coordinate(
