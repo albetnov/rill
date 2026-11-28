@@ -194,7 +194,9 @@ final class AsyncAction<I, O> {
         pendingCount: _pendingCount,
       ),
     );
-    var outcome = await _runModifiers(invocation);
+    var outcome = await (_bindings.isEmpty && _beginAffect == null
+        ? _runUnmodified(invocation)
+        : _runModifiers(invocation));
     if (invocation.context.cancellation.isCancelled &&
         outcome is! RunFailure<O>) {
       outcome = RunCancelled<O>(invocation.context.cancellation.reason);
@@ -284,6 +286,22 @@ final class AsyncAction<I, O> {
       }
     }
     return outcome;
+  }
+
+  Future<RunOutcome<O>> _runUnmodified(_Invocation<I, O> invocation) async {
+    if (invocation.context.cancellation.isCancelled) {
+      return RunCancelled<O>(invocation.context.cancellation.reason);
+    }
+    try {
+      final value = await _executeValue(invocation.input);
+      return invocation.context.cancellation.isCancelled
+          ? RunCancelled<O>(invocation.context.cancellation.reason)
+          : RunSuccess<O>(value);
+    } catch (error, stackTrace) {
+      return invocation.context.cancellation.isCancelled
+          ? RunCancelled<O>(invocation.context.cancellation.reason)
+          : RunFailure<O>(error, stackTrace);
+    }
   }
 
   Future<O> _executeValue(I input) => Future<O>.sync(() {
