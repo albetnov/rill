@@ -1,6 +1,6 @@
 ---
 name: rill-flutter-integration
-description: Use when integrating Rill state into Flutter widgets, tracking reactive reads, or adapting handles to ValueListenable.
+description: Use when integrating Rill state into Flutter widgets, choosing tracked boundaries, applying best practices, or adapting handles to ValueListenable.
 ---
 
 # Rill Flutter
@@ -8,6 +8,8 @@ description: Use when integrating Rill state into Flutter widgets, tracking reac
 Import `package:rill_flutter/rill_flutter.dart`; it exports the core Rill APIs too. Create sources and actions outside `build`, with an owner that disposes them when their lifetime ends.
 
 For core Rill primitive selection, source/action behavior, and resource usage, use the independently installed `rill-dart` skill. For core modifier implementation or leak investigation, follow its pointers to the matching reference. The guidance below applies those APIs to Flutter.
+
+When designing a Rill-backed feature or reviewing widget boundaries, ownership, lists, or rebuilds, read [best practices](references/best-practices.md).
 
 ## Track a widget
 

@@ -1,11 +1,13 @@
 ---
 name: rill-dart
-description: Use when integrating Rill async state in Dart, choosing primitives, consuming sources or actions, or grouping related state in resources. For implementing modifiers, optimistic reconciliation details, lifecycle leak investigations, or async testing strategy, read the matching reference in references/.
+description: Use when integrating Rill async state in Dart, choosing primitives, applying best practices, or grouping related state in resources.
 ---
 
 # Rill
 
 Import `package:rill/rill.dart`. It also exports Alien Signals primitives. Declare handles outside reactive callbacks so rebuilds and effects reuse them; dispose handles when their owner ends.
+
+When designing application state or reviewing its ownership, data flow, execution, or retention, read [best practices](references/best-practices.md).
 
 ## Choose a primitive
 
