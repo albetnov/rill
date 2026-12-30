@@ -39,21 +39,31 @@ tracked build usage and the adapter lifecycle.
 
 ## Getting started
 
-The core package requires Dart `^3.13.7`. From the repository root, enter the
-package directory and resolve dependencies:
+The core package requires Dart `^3.13.7`. Install it from pub.dev:
 
 ```sh
-cd packages/rill
+dart pub add rill
+```
+
+For Flutter applications, add the bindings package:
+
+```sh
+flutter pub add rill_flutter
+```
+
+The repository is a Dart pub workspace monorepo. Resolve all workspace
+packages from the repository root:
+
+```sh
 dart pub get
 ```
 
-The package is currently a repository package with `publish_to: none`. A local
-consumer can depend on it with a path dependency:
+For a local checkout, a consumer can also use a path dependency:
 
 ```yaml
 dependencies:
   rill:
-    path: ../packages/rill
+    path: ../rill/packages/rill
 ```
 
 ## Usage
@@ -191,18 +201,22 @@ as `retain()` and source `requestRefresh()`.
 
 ## Development
 
-Run formatting, static analysis, and tests from `packages/rill`:
+This repository uses a Dart pub workspace. Resolve dependencies once from the
+repository root with `dart pub get` (or `flutter pub get` when the Flutter SDK
+is available), then run checks in the relevant package.
+
+Run formatting, static analysis, and tests for the core package with:
 
 ```sh
-dart format lib test
-dart analyze
-dart test
+dart format packages/rill/lib packages/rill/test
+dart analyze packages/rill
+cd packages/rill && dart test
 ```
 
 An external consumer example is maintained at
-[`packages/rill/consumer_test`](packages/rill/consumer_test). See the
-package README for API details. Contributions should include deterministic
-tests for behavior changes.
+[`packages/rill_consumer_test`](packages/rill_consumer_test). See the package
+README for API details. Contributions should include deterministic tests for
+behavior changes.
 
 Run Flutter integration verification from `packages/rill_flutter`:
 
@@ -210,4 +224,12 @@ Run Flutter integration verification from `packages/rill_flutter`:
 dart format lib test example/lib
 flutter analyze
 flutter test
+```
+
+Validate both publishable packages with `scripts/publish.sh` (dry run by
+default), or publish them in dependency order (`rill`, then `rill_flutter`):
+
+```sh
+scripts/publish.sh
+scripts/publish.sh --publish
 ```

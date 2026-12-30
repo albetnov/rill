@@ -15,13 +15,28 @@ Flutter schedules the next build. Dependencies are recollected on each build,
 kept during temporary Element deactivation, and released on unmount. A throwing
 build still restores the previous reactive tracking context.
 
-The package currently requires Dart `^3.13.7` and Flutter `>=3.47.9`. The
-widget suite has been run on Flutter 3.47.9 on Linux. Other Flutter SDK versions
-and target platforms have not been verified.
+The package requires Dart `^3.13.7` and Flutter `>=3.47.9`. The widget suite
+has been run on Flutter 3.47.9 on Linux. Other Flutter SDK versions and target
+platforms have not been verified.
 
-Alien Signals is constrained to `>=2.3.5 <2.3.6`; only 2.3.5 has been tested.
+Alien Signals is constrained to `^2.5.0`; version 2.5.0 is the tested release.
 The integration regression suite runs in `flutter test` and CI runs it whenever
 the core or Flutter package changes, including dependency constraint updates.
+
+## Install
+
+Add the Flutter bindings to your project:
+
+```sh
+flutter pub add rill_flutter
+```
+
+Or add it to `pubspec.yaml`:
+
+```yaml
+dependencies:
+  rill_flutter: ^0.1.1
+```
 
 ```dart
 class ProfileView extends TrackedWidget {

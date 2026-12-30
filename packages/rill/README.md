@@ -13,27 +13,24 @@ signals, computed values, and effects can share one reactive graph.
 This package contains the pure Dart core: lazy Future and Stream sources,
 explicit async actions, typed resources, immutable state snapshots, and typed
 modifier and affect systems.
-It is currently unpublished (`publish_to: none`) and requires Dart `^3.13.7`.
-Alien Signals is constrained to `>=2.3.5 <2.3.6`; version 2.3.5 is the
-integration-tested release. Changes to this dependency run the package and
-Flutter integration regression suites in CI.
+It requires Dart `^3.13.7` and depends on Alien Signals `^2.5.0`; version
+2.5.0 is the integration-tested release. Changes to this dependency run the
+package and Flutter integration regression suites in CI.
 For the repository overview, see the [root README](../../README.md).
 
-## Add Rill locally
+## Install
 
-From the repository root:
+Add Rill to your Dart project:
 
 ```sh
-cd packages/rill
-dart pub get
+dart pub add rill
 ```
 
-A local consumer can use this package with a path dependency:
+Or add it to `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  rill:
-    path: ../packages/rill
+  rill: ^0.1.1
 ```
 
 ## Quick start
@@ -239,7 +236,8 @@ Snapshots are point-in-time values. Source and action snapshots report runtime
 lifecycle, observer, and retention details, plus their operation-specific
 counts. Family snapshots report resident, active, and retained entry totals.
 
-The external public API consumer example is in `consumer_test/`.
+The external public API consumer example is in
+[`../rill_consumer_test`](../rill_consumer_test).
 
 Run the local runtime-churn benchmark with `dart run benchmark/runtime_churn.dart`.
 It reports median elapsed time across seven warmed rounds of 100,000 operations

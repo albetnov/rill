@@ -1,3 +1,8 @@
+// Flutter 3.47+ deprecates package:flutter/material.dart in favor of
+// material_ui, but the package supports Flutter ^3.47.9 where the example
+// keeps the Material import for compatibility.
+// ignore_for_file: deprecated_member_use
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';

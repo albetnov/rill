@@ -1,16 +1,25 @@
 name: rill_flutter
 description: Flutter bindings for signal-backed asynchronous state management.
 version: 0.1.1
-publish_to: none
+repository: https://github.com/albetnov/rill
+issue_tracker: https://github.com/albetnov/rill/issues
+topics:
+  - state-management
+  - reactive
+  - signals
+  - flutter
+resolution: workspace
+
 environment:
   sdk: ^3.13.7
   flutter: '>=3.47.9'
+
 dependencies:
   flutter:
     sdk: flutter
   alien_signals: ^2.5.0
-  rill:
-    path: ../rill
+  rill: ^0.1.1
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,18 +1,42 @@
-name: Flutter integration
+name: CI
 
 on:
   pull_request:
     paths:
-      - 'packages/rill/**'
-      - 'packages/rill_flutter/**'
+      - 'pubspec.yaml'
+      - 'packages/**'
       - '.github/workflows/flutter-integration.yml'
   push:
     paths:
-      - 'packages/rill/**'
-      - 'packages/rill_flutter/**'
+      - 'pubspec.yaml'
+      - 'packages/**'
       - '.github/workflows/flutter-integration.yml'
 
 jobs:
+  dart-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.13.7'
+      - name: Resolve workspace
+        run: dart pub get
+      - name: Check formatting
+        run: >-
+          dart format --output=none --set-exit-if-changed
+          packages/rill/lib packages/rill/test packages/rill/example
+          packages/rill_flutter/lib packages/rill_flutter/test
+          packages/rill_flutter/example packages/rill_consumer_test/test
+      - name: Analyze core and consumer packages
+        run: dart analyze packages/rill packages/rill_consumer_test
+      - name: Test core package
+        working-directory: packages/rill
+        run: dart test
+      - name: Test public consumer package
+        working-directory: packages/rill_consumer_test
+        run: dart test
+
   flutter-integration:
     runs-on: ubuntu-latest
     steps:
@@ -21,8 +45,7 @@ jobs:
         with:
           flutter-version: '3.47.9'
           channel: stable
-      - name: Resolve Flutter package
-        working-directory: packages/rill_flutter
+      - name: Resolve workspace
         run: flutter pub get
       - name: Analyze Flutter package
         working-directory: packages/rill_flutter

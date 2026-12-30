@@ -1,10 +1,13 @@
 name: rill_consumer_test
 publish_to: none
+resolution: workspace
+
 environment:
   sdk: ^3.13.7
+
 dependencies:
-  rill:
-    path: ..
+  rill: ^0.1.1
+
 dev_dependencies:
   lints: ^6.0.0
   test: ^1.25.6

@@ -19,6 +19,10 @@ void main() {
 
     final bool passed = await validateSkills(config: config);
 
-    expect(passed, isTrue, reason: 'skills_lint found errors. Its findings are printed above.');
+    expect(
+      passed,
+      isTrue,
+      reason: 'skills_lint found errors. Its findings are printed above.',
+    );
   });
 }

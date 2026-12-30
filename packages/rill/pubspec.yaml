@@ -1,12 +1,22 @@
 name: rill
 description: Signal-backed asynchronous state management for Dart.
 version: 0.1.1
-publish_to: none
+repository: https://github.com/albetnov/rill
+issue_tracker: https://github.com/albetnov/rill/issues
+topics:
+  - state-management
+  - reactive
+  - async
+  - signals
+resolution: workspace
+
 environment:
   sdk: ^3.13.7
+
 dependencies:
   alien_signals: ^2.5.0
   clock: ^1.1.3
+
 dev_dependencies:
   fake_async: ^1.3.3
   lints: ^6.0.0
